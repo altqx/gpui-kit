@@ -1,7 +1,8 @@
 use std::{any::Any, collections::HashMap, sync::Arc};
 
 use gpui::{
-    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, WeakEntity, Window,
+    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Render, Size,
+    WeakEntity, Window,
 };
 
 use super::layout::PanelId;
@@ -39,6 +40,13 @@ pub trait Panel: EventEmitter<PanelEvent> + Render + Focusable {
     /// presentation decision and belongs to the layer above.
     fn zoomable(&self, cx: &App) -> bool {
         true
+    }
+
+    /// The smallest slot the panel fits in, chrome included. A split never
+    /// drags a slot below the largest minimum of the panels it holds, along
+    /// the split's axis; `None` leaves the slot at the area's own minimum.
+    fn min_size(&self, cx: &App) -> Option<Size<Pixels>> {
+        None
     }
 
     /// Called with the frame-end net state when this panel becomes, or stops
@@ -101,6 +109,9 @@ pub trait PanelView: 'static + Send + Sync {
     fn closable(&self, cx: &App) -> bool;
     fn zoomable(&self, cx: &App) -> bool;
     fn visible(&self, cx: &App) -> bool;
+    fn min_size(&self, cx: &App) -> Option<Size<Pixels>> {
+        None
+    }
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App);
     fn set_zoomed(&self, zoomed: bool, window: &mut Window, cx: &mut App);
     fn on_added_to(&self, group: WeakEntity<TabGroup>, window: &mut Window, cx: &mut App);
@@ -150,6 +161,10 @@ impl<T: Panel> PanelView for Entity<T> {
 
     fn visible(&self, cx: &App) -> bool {
         self.read(cx).visible(cx)
+    }
+
+    fn min_size(&self, cx: &App) -> Option<Size<Pixels>> {
+        self.read(cx).min_size(cx)
     }
 
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App) {
