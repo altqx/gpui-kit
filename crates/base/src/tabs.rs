@@ -243,6 +243,7 @@ pub struct Tabs {
     style: StyleRefinement,
     axis: Axis,
     tab_stop: bool,
+    wrap: bool,
     children: SmallVec<[AnyElement; 2]>,
 }
 
@@ -254,6 +255,7 @@ impl Tabs {
             style: StyleRefinement::default(),
             axis: Axis::Horizontal,
             tab_stop: true,
+            wrap: true,
             children: SmallVec::new(),
             id,
         }
@@ -272,6 +274,17 @@ impl Tabs {
     /// press and the arrow keys still move focus between its tabs.
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
         self.tab_stop = tab_stop;
+        self
+    }
+
+    /// Whether the arrow keys wrap from the last tab to the first and back,
+    /// default is true.
+    ///
+    /// When false, an arrow key that would wrap is left unhandled and
+    /// propagates, so a container can move focus on to a control beside the
+    /// list, as a dock header moves it to its menu button.
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
         self
     }
 }
@@ -407,6 +420,7 @@ enum Step {
 fn handle_key_down(
     axis: Axis,
     tab_stop: bool,
+    wrap: bool,
     registry: &TabRegistry,
     event: &KeyDownEvent,
     window: &mut Window,
@@ -446,17 +460,16 @@ fn handle_key_down(
         let target = match step {
             Step::First => first,
             Step::Last => last,
-            Step::Next => enabled
-                .iter()
-                .copied()
-                .find(|&ix| ix > current)
-                .unwrap_or(first),
-            Step::Previous => enabled
-                .iter()
-                .rev()
-                .copied()
-                .find(|&ix| ix < current)
-                .unwrap_or(last),
+            Step::Next => match enabled.iter().copied().find(|&ix| ix > current) {
+                Some(next) => next,
+                None if wrap => first,
+                None => return,
+            },
+            Step::Previous => match enabled.iter().rev().copied().find(|&ix| ix < current) {
+                Some(previous) => previous,
+                None if wrap => last,
+                None => return,
+            },
         };
         entries[target].focus_handle.clone()
     };
@@ -494,6 +507,7 @@ impl RenderOnce for Tabs {
             style,
             axis,
             tab_stop,
+            wrap,
             children,
         } = self;
 
@@ -506,7 +520,7 @@ impl RenderOnce for Tabs {
         let key_handler = {
             let registry = registry.clone();
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                handle_key_down(axis, tab_stop, &registry, event, window, cx);
+                handle_key_down(axis, tab_stop, wrap, &registry, event, window, cx);
             }
         };
 

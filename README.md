@@ -9,6 +9,7 @@
 >
 > - dock: the panel menu button is named "More options" and reports whether its menu is open (screen readers announced it as an unnamed button).
 > - dock: a panel can report a minimum size, and split drags stop there instead of at the fixed panel minimum.
+> - dock: the panel header title and the menu button are tab stops with a focus ring; Right/Left (mirrored in RTL) move between them, and header tabs no longer wrap (`Tabs::wrap`).
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
