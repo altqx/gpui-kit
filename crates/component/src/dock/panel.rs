@@ -19,8 +19,8 @@
 use std::{any::Any, sync::Arc};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, Hsla, IntoElement, SharedString,
-    WeakEntity, Window,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Hsla, IntoElement, Pixels,
+    SharedString, Size, WeakEntity, Window,
 };
 use gpui_base::dock::{PanelId, PanelState, TabGroup};
 use rust_i18n::t;
@@ -279,6 +279,10 @@ impl gpui_base::dock::PanelView for PanelHandle {
 
     fn visible(&self, cx: &App) -> bool {
         self.0.visible(cx)
+    }
+
+    fn min_size(&self, cx: &App) -> Option<Size<Pixels>> {
+        self.0.min_size(cx)
     }
 
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App) {

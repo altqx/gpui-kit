@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, Render, TestAppContext, VisualTestContext, WeakEntity, Window,
+    IntoElement, Pixels, Render, Size, TestAppContext, VisualTestContext, WeakEntity, Window,
 };
 
 use super::layout::{NodeId, PanelId};
@@ -69,6 +69,7 @@ pub(crate) struct TestPanel {
     log: Log,
     visible: bool,
     zoomable: bool,
+    min_size: Option<Size<Pixels>>,
     pub(crate) group: Option<WeakEntity<TabGroup>>,
 }
 
@@ -87,6 +88,7 @@ impl TestPanel {
             log,
             visible: true,
             zoomable: true,
+            min_size: None,
             group: None,
         })
     }
@@ -99,6 +101,11 @@ impl TestPanel {
     /// A panel that refuses to zoom, which its group must honour.
     pub(crate) fn set_zoomable(&mut self, zoomable: bool, cx: &mut Context<Self>) {
         self.zoomable = zoomable;
+        cx.notify();
+    }
+
+    pub(crate) fn set_min_size(&mut self, size: Size<Pixels>, cx: &mut Context<Self>) {
+        self.min_size = Some(size);
         cx.notify();
     }
 
@@ -119,6 +126,10 @@ impl Panel for TestPanel {
 
     fn zoomable(&self, _: &App) -> bool {
         self.zoomable
+    }
+
+    fn min_size(&self, _: &App) -> Option<Size<Pixels>> {
+        self.min_size
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, _: &mut Context<Self>) {

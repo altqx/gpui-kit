@@ -10,10 +10,10 @@ use std::{
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Axis, Bounds, Context, Div, Empty, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Point, Render, SharedString, Stateful, Styled as _, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px,
+    Along as _, AnyElement, AnyView, App, AppContext as _, Axis, Bounds, Context, Div, Empty,
+    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Point, Render, SharedString, Stateful, Styled as _, Subscription,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -1410,6 +1410,7 @@ impl DockArea {
                     .map(|(ix, (child, size))| {
                         resizable_panel()
                             .visible(shown[ix])
+                            .size_range(self.node_min_size(child, axis, cx)..Pixels::MAX)
                             .child(self.render_node(child, window, cx))
                             // `flex_none` is what makes the size stick.
                             // `ResizablePanel` sets `flex_grow: 1` on itself,
@@ -1462,6 +1463,35 @@ impl DockArea {
                 Some(cached) => cached.entity.clone().into_any_element(),
                 None => Empty.into_any_element(),
             },
+        }
+    }
+
+    /// The least extent `node` takes along `axis`: the largest minimum of a
+    /// group's shown panels, summed across a split along the same axis.
+    fn node_min_size(&self, node: &PaneNode, axis: Axis, cx: &App) -> Pixels {
+        match node.kind() {
+            PaneRef::Tabs { panels, .. } => panels
+                .iter()
+                .filter_map(|id| self.panels.get(id))
+                .filter(|panel| panel.visible(cx))
+                .filter_map(|panel| panel.min_size(cx))
+                .map(|size| size.along(axis))
+                .fold(PANEL_MIN_SIZE, Pixels::max),
+            PaneRef::Split {
+                axis: split_axis,
+                children,
+                ..
+            } => {
+                let shown = children
+                    .iter()
+                    .filter(|child| self.is_node_visible(child, cx))
+                    .map(|child| self.node_min_size(child, axis, cx));
+                if split_axis == axis {
+                    shown.fold(px(0.), |total, size| total + size)
+                } else {
+                    shown.fold(PANEL_MIN_SIZE, Pixels::max)
+                }
+            }
         }
     }
 
@@ -2067,7 +2097,7 @@ impl DockArea {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, size};
 
     use std::{
         cell::{Cell, RefCell},
@@ -2561,6 +2591,53 @@ mod tests {
             sizes, &measured,
             "the written sizes are the ones on screen, not the ones the tree \
              was built from"
+        );
+    }
+
+    #[gpui::test]
+    fn a_split_never_drags_a_slot_below_its_panels_minimum(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            alpha.update(cx, |alpha, cx| {
+                alpha.set_min_size(size(px(280.), px(0.)), cx)
+            });
+            let beta = TestPanel::new("Beta", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), Some(px(300.)))
+                        .child(DockLayout::tabs().panel(beta), Some(px(300.))),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let root = cx.read(|cx| {
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .root()
+                .id()
+        });
+        let split = cx.read(|cx| area.read(cx).splits[&root].entity.clone());
+        cx.update(|window, cx| {
+            split.update(cx, |split, cx| split.resize_panel(0, px(100.), window, cx));
+        });
+        cx.run_until_parked();
+        let narrowed = cx.read(|cx| split.read(cx).sizes()[0]);
+        assert_eq!(narrowed, px(280.), "the panel's minimum stops the drag");
+
+        cx.update(|window, cx| {
+            split.update(cx, |split, cx| split.resize_panel(1, px(50.), window, cx));
+        });
+        cx.run_until_parked();
+        let other = cx.read(|cx| split.read(cx).sizes()[1]);
+        assert_eq!(
+            other, PANEL_MIN_SIZE,
+            "a panel with no minimum keeps the area's own"
         );
     }
 
