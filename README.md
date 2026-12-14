@@ -4,6 +4,11 @@
   <strong>GPUI Kit</strong>
 </p>
 
+> [!NOTE]
+> **altqx/gpui-kit** is HikariSub's fork of [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit) (formerly gpui-component). The `hikari` branch is upstream `38686fcff` plus the patches below, tagged `v<crate version>-hikari.N`; `main` mirrors upstream.
+>
+> - dock: the panel menu button is named "More options" and reports whether its menu is open (screen readers announced it as an unnamed button).
+
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
 [![Build Status](https://github.com/longbridge/gpui-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/longbridge/gpui-kit/actions/workflows/ci.yml) [![Docs](https://docs.rs/gpui-kit/badge.svg)](https://docs.rs/gpui-kit/) [![Crates.io](https://img.shields.io/crates/v/gpui-kit.svg)](https://crates.io/crates/gpui-kit)
