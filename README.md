@@ -8,6 +8,7 @@
 > **altqx/gpui-kit** is HikariSub's fork of [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit) (formerly gpui-component). The `hikari` branch is upstream `38686fcff` plus the patches below, tagged `v<crate version>-hikari.N`; `main` mirrors upstream.
 >
 > - dock: the panel menu button is named "More options" and reports whether its menu is open (screen readers announced it as an unnamed button).
+> - dock: a panel can report a minimum size, and split drags stop there instead of at the fixed panel minimum.
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
