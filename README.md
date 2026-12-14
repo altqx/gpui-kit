@@ -8,6 +8,7 @@
 > **altqx/gpui-kit** is HikariSub's fork of [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit) (formerly gpui-component). The `hikari` branch is upstream `38686fcff` plus the patches below, tagged `v<crate version>-hikari.N`; `main` mirrors upstream.
 >
 > - dock: the panel menu button is named "More options" and reports whether its menu is open (screen readers announced it as an unnamed button).
+> - dock: the panel header title and the menu button are tab stops with a focus ring; Right/Left (mirrored in RTL) move between them, and header tabs no longer wrap (`Tabs::wrap`).
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 

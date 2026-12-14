@@ -126,6 +126,13 @@ impl TabBar {
         self
     }
 
+    /// Whether the arrow keys wrap from the last tab to the first and back,
+    /// default is true. See [`gpui_base::Tabs::wrap`].
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.base = self.base.wrap(wrap);
+        self
+    }
+
     /// Set whether to show the menu button when tabs overflow, default is false.
     pub fn menu(mut self, menu: bool) -> Self {
         self.menu = menu;

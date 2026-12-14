@@ -13,10 +13,10 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     LogicalStyledExt as _,
@@ -195,6 +195,56 @@ fn panel_menu(
 /// forgets to ask [`TabGroupContext::is_draggable`] makes a group that has
 /// nowhere to go — a dock's last group, a locked dock — draggable anyway. The
 /// old dock asked the same question, spelled `state.draggable`.
+/// The panel menu button's focus, kept per group so the header's arrow keys
+/// can reach it.
+fn menu_button_focus(group: &TabGroupContext, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(("dock-menu-focus", group.node().as_u64()), cx, |_, cx| {
+            cx.focus_handle()
+        })
+        .read(cx)
+        .clone()
+}
+
+fn tab_focus_ring(ring: gpui::Hsla) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: ring,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: true,
+    }
+}
+
+/// The header reads as one row: the arrow key past the last tab (or the
+/// title) moves to the menu button, and the opposite arrow comes back.
+fn header_arrow_key(
+    menu_focus: &FocusHandle,
+    rtl: bool,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let keystroke = &event.keystroke;
+    if keystroke.modifiers.modified() || !menu_focus.is_rendered(window) {
+        return;
+    }
+    let (next, previous) = if rtl {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
+    if menu_focus.is_focused(window) {
+        if keystroke.key == previous {
+            window.focus_prev(cx);
+            cx.stop_propagation();
+        }
+    } else if keystroke.key == next {
+        window.focus(menu_focus, cx);
+        cx.stop_propagation();
+    }
+}
+
 fn tab_drag(group: &TabGroupContext, ix: usize, cx: &App) -> Option<DragPanel> {
     group
         .is_draggable()
@@ -396,11 +446,13 @@ impl TabGroupSkin {
                         cx,
                         |_, _| false,
                     );
+                    let menu_focus = menu_button_focus(group, window, cx);
                     this.child(
                         Button::new("menu")
                             .icon(IconName::Ellipsis)
                             .xsmall()
                             .ghost()
+                            .track_focus(&menu_focus)
                             .tab_stop(false)
                             .accessibility_label(t!("Dock.More Options"))
                             .aria_expanded(*menu_open.read(cx))
@@ -444,6 +496,13 @@ impl TabGroupSkin {
         let handle = PanelHandle::of(panel);
         let title_style = handle.and_then(|handle| handle.title_style(cx));
         let drag = tab_drag(group, ix, cx);
+        let title_focus = window
+            .use_keyed_state(("dock-title-focus", group.node().as_u64()), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let ring = cx.theme().ring;
 
         h_flex()
             .id("tab-title")
@@ -471,6 +530,8 @@ impl TabGroupSkin {
             .child(
                 div()
                     .id("tab")
+                    .track_focus(&title_focus)
+                    .focus_visible(|style| style.shadow(vec![tab_focus_ring(ring)]))
                     .flex_1()
                     .min_w_16()
                     .overflow_hidden()
@@ -575,6 +636,7 @@ impl TabGroupSkin {
         }
 
         TabBar::new("tab-bar")
+            .wrap(false)
             .track_scroll(&self.scroll_handle)
             .when(has_leading, |this| {
                 this.prefix(
@@ -875,8 +937,8 @@ impl TabGroupRenderer for TabGroupSkin {
             .map(|(ix, _)| ix)
             .collect();
 
-        match visible.as_slice() {
-            [] => Empty.into_any_element(),
+        let header = match visible.as_slice() {
+            [] => return Empty.into_any_element(),
             [ix] if self.shared.panel_style() == PanelStyle::Auto => {
                 // A panel that draws its own chrome declines the title bar.
                 let panel = &group.panels()[*ix];
@@ -886,7 +948,16 @@ impl TabGroupRenderer for TabGroupSkin {
                 self.render_title(group, *ix, window, cx)
             }
             _ => self.render_tabs(group, window, cx),
-        }
+        };
+        let menu_focus = menu_button_focus(group, window, cx);
+        let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
+        div()
+            .w_full()
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                header_arrow_key(&menu_focus, rtl, event, window, cx)
+            })
+            .child(header)
+            .into_any_element()
     }
 
     fn render_active_panel(
