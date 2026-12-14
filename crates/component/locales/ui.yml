@@ -301,6 +301,16 @@ Dock:
     zh-HK: 關閉
     zh-TW: 關閉
     it: Chiudi
+  More Options:
+    en: More options
+    es: "Más opciones"
+    ja: "その他のオプション"
+    pt-BR: "Mais opções"
+    ru: "Другие параметры"
+    zh-CN: 更多选项
+    zh-HK: 更多選項
+    zh-TW: 更多選項
+    it: "Altre opzioni"
   Zoom In:
     en: Zoom In
     es: "Ampliar"

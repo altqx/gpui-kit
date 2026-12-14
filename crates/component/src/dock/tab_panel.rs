@@ -391,12 +391,19 @@ impl TabGroupSkin {
                     )
                 })
                 .when(has_menu, |this| {
+                    let menu_open = window.use_keyed_state(
+                        ("dock-menu-open", group.node().as_u64()),
+                        cx,
+                        |_, _| false,
+                    );
                     this.child(
                         Button::new("menu")
                             .icon(IconName::Ellipsis)
                             .xsmall()
                             .ghost()
                             .tab_stop(false)
+                            .accessibility_label(t!("Dock.More Options"))
+                            .aria_expanded(*menu_open.read(cx))
                             .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
                             .dropdown_menu(move |menu, window, cx| {
                                 panel_menu(
@@ -409,7 +416,13 @@ impl TabGroupSkin {
                                     cx,
                                 )
                             })
-                            .anchor(Anchor::TopRight),
+                            .anchor(Anchor::TopRight)
+                            .on_open_change(move |open, _, cx| {
+                                menu_open.update(cx, |state, cx| {
+                                    *state = *open;
+                                    cx.notify();
+                                })
+                            }),
                     )
                 }),
         )
@@ -1374,6 +1387,37 @@ mod tests {
         entries: MenuEntries,
     ) -> impl FnOnce(&mut App) -> DockLayout {
         move |cx| DockLayout::tabs().panel_view(panel_handle(MenuProbe::new(zoom, entries, cx)), cx)
+    }
+
+    #[gpui::test]
+    fn the_menu_button_is_one_named_collapsed_button(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+        });
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let skin = DockSkin::new(cx);
+            DockArea::new("skin", None, window, cx).with_renderer(skin)
+        });
+        cx.update(|window, cx| {
+            let layout = lone_menu_probe(None, MenuEntries::Enabled)(cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is captured");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("tree json parses");
+        let buttons = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .filter(|node| node["aria"]["role"] == "Button")
+            .collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 1, "{tree:#}");
+        assert_eq!(buttons[0]["aria"]["label"], "More options", "{tree:#}");
+        assert_eq!(buttons[0]["aria"]["expanded"], false, "{tree:#}");
     }
 
     #[gpui::test]
