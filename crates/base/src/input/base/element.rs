@@ -4119,6 +4119,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        self.state
+            .update(cx, |state, cx| state.follow_window(window, cx));
         let style = window.text_style();
         let font = style.font();
         let text_size = style.font_size.to_pixels(window.rem_size());
