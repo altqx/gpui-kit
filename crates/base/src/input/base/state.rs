@@ -675,6 +675,7 @@ pub struct InputBaseState<M: InputModeKind> {
 pub struct InputAccessibility {
     role: Option<gpui::Role>,
     label: Option<SharedString>,
+    description: Option<SharedString>,
     placeholder: Option<SharedString>,
     accessibility_id: Option<SharedString>,
     value_exposed: bool,
@@ -685,6 +686,7 @@ impl InputAccessibility {
         Self {
             role,
             label: None,
+            description: None,
             placeholder: None,
             accessibility_id: None,
             value_exposed: true,
@@ -693,6 +695,11 @@ impl InputAccessibility {
 
     pub fn with_label(mut self, label: Option<SharedString>) -> Self {
         self.label = label;
+        self
+    }
+
+    pub fn with_description(mut self, description: Option<SharedString>) -> Self {
+        self.description = description;
         self
     }
 
@@ -958,6 +965,16 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// A masked input keeps its value out of the clipboard.
     pub fn is_copyable(&self) -> bool {
         self.selections.iter().any(|sel| !sel.is_empty()) && !self.masked
+    }
+
+    /// Whether the input can be edited and has a change to undo.
+    pub fn can_undo(&self) -> bool {
+        self.is_editable() && self.undo_manager.can_undo()
+    }
+
+    /// Whether the input can be edited and has an undone change to redo.
+    pub fn can_redo(&self) -> bool {
+        self.is_editable() && self.undo_manager.can_redo()
     }
 
     pub fn context_menu_capabilities(&self) -> InputContextMenuCapabilities {
@@ -6020,6 +6037,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .when_some(accessibility.label.clone(), |this, label| {
                         this.aria_label(label)
                     })
+                    .when_some(accessibility.description.clone(), |this, description| {
+                        this.aria_description(description)
+                    })
                     .when_some(accessibility.placeholder.clone(), |this, placeholder| {
                         this.aria_placeholder(placeholder)
                     })
@@ -6595,11 +6615,23 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
         cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
         assert_eq!((undos.get(), redos.get()), (1, 1));
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (false, false)
+        );
 
         // With a typed step, the input replays it and keeps the action.
         cx.simulate_input("a");
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (true, false)
+        );
         cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
         assert_eq!(input.read_with(cx, |state, _| state.value()), "");
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (false, true)
+        );
         cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
         assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
         assert_eq!((undos.get(), redos.get()), (1, 1));
