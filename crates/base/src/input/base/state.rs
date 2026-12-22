@@ -675,6 +675,7 @@ pub struct InputBaseState<M: InputModeKind> {
 pub struct InputAccessibility {
     role: Option<gpui::Role>,
     label: Option<SharedString>,
+    description: Option<SharedString>,
     placeholder: Option<SharedString>,
     accessibility_id: Option<SharedString>,
     value_exposed: bool,
@@ -685,6 +686,7 @@ impl InputAccessibility {
         Self {
             role,
             label: None,
+            description: None,
             placeholder: None,
             accessibility_id: None,
             value_exposed: true,
@@ -693,6 +695,11 @@ impl InputAccessibility {
 
     pub fn with_label(mut self, label: Option<SharedString>) -> Self {
         self.label = label;
+        self
+    }
+
+    pub fn with_description(mut self, description: Option<SharedString>) -> Self {
+        self.description = description;
         self
     }
 
@@ -6019,6 +6026,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 this.when_some(accessibility.role, |this, role| this.role(role))
                     .when_some(accessibility.label.clone(), |this, label| {
                         this.aria_label(label)
+                    })
+                    .when_some(accessibility.description.clone(), |this, description| {
+                        this.aria_description(description)
                     })
                     .when_some(accessibility.placeholder.clone(), |this, placeholder| {
                         this.aria_placeholder(placeholder)

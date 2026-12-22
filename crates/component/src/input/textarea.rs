@@ -22,11 +22,13 @@ pub struct Textarea {
     appearance: bool,
     bordered: bool,
     disabled: bool,
+    dims_disabled: bool,
     readonly: bool,
     tab_index: isize,
     role: RoleOverride,
     accessibility_id: Option<SharedString>,
     aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
 
     /// An optional context menu builder to allow a custom context menu.
     ///
@@ -76,11 +78,13 @@ impl Textarea {
             appearance: true,
             bordered: true,
             disabled: false,
+            dims_disabled: true,
             readonly: false,
             tab_index: 0,
             role: RoleOverride::default(),
             accessibility_id: None,
             aria_label: None,
+            aria_description: None,
             context_menu_builder: None,
             paste_handler: None,
             token_renderer: None,
@@ -106,6 +110,13 @@ impl Textarea {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Whether a disabled textarea draws its text at half opacity, default is `true`. Turn it off
+    /// when the text colour you set is already the disabled one.
+    pub fn dims_disabled(mut self, dims: bool) -> Self {
+        self.dims_disabled = dims;
         self
     }
 
@@ -137,6 +148,12 @@ impl Textarea {
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    /// What a screen reader says after the name, such as the expected format.
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
         self
     }
 
@@ -199,6 +216,7 @@ impl Textarea {
             .appearance(self.appearance)
             .bordered(self.bordered)
             .disabled(self.disabled)
+            .dims_disabled(self.dims_disabled)
             .readonly(self.readonly)
             .tab_index(self.tab_index)
             .role(self.role)
@@ -206,6 +224,9 @@ impl Textarea {
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.aria_description, |this, description| {
+                this.aria_description(description)
+            })
             .when_some(self.context_menu_builder, |this, build| {
                 this.context_menu(move |menu, window, cx| build(menu, window, cx))
             })
