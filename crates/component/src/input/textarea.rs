@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString, StyleRefinement, Styled,
-    Window, prelude::FluentBuilder as _,
+    App, DefiniteLength, Entity, Hsla, IntoElement, RenderOnce, SharedString, StyleRefinement,
+    Styled, Window, prelude::FluentBuilder as _,
 };
 
 use super::{Input, TextareaState};
@@ -23,6 +23,7 @@ pub struct Textarea {
     bordered: bool,
     disabled: bool,
     dims_disabled: bool,
+    selection_colors: Option<(Hsla, Hsla)>,
     readonly: bool,
     tab_index: isize,
     role: RoleOverride,
@@ -79,6 +80,7 @@ impl Textarea {
             bordered: true,
             disabled: false,
             dims_disabled: true,
+            selection_colors: None,
             readonly: false,
             tab_index: 0,
             role: RoleOverride::default(),
@@ -110,6 +112,13 @@ impl Textarea {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The colours of selected text and its background. By default the background is the theme's
+    /// selection colour and the text keeps its own.
+    pub fn selection_colors(mut self, background: impl Into<Hsla>, text: impl Into<Hsla>) -> Self {
+        self.selection_colors = Some((background.into(), text.into()));
         self
     }
 
@@ -224,6 +233,9 @@ impl Textarea {
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.selection_colors, |this, (background, text)| {
+                this.selection_colors(background, text)
+            })
             .when_some(self.aria_description, |this, description| {
                 this.aria_description(description)
             })

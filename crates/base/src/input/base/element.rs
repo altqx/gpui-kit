@@ -1862,39 +1862,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return vec![];
         }
 
-        let active_id = state.active_selection().id;
         let mut paths = Vec::new();
 
-        for selection in state.selections.iter() {
-            let is_active = selection.id == active_id;
-            let mut selected_range = *selection;
-
-            // IME composition replaces the active selection with a collapsed
-            // caret, so it never paints a selection highlight.
-            if is_active {
-                if let Some(ime_marked_range) = &state.ime_marked_range {
-                    if !ime_marked_range.is_empty() {
-                        selected_range = (ime_marked_range.end..ime_marked_range.end).into();
-                    }
-                }
-            }
-            if selected_range.is_empty() {
-                continue;
-            }
-
-            if state.masked {
-                selected_range.start = masked_display_offset(&state.text, selected_range.start);
-                selected_range.end = masked_display_offset(&state.text, selected_range.end);
-            }
-
-            let (start_ix, end_ix) = if selected_range.start < selected_range.end {
-                (selected_range.start, selected_range.end)
-            } else {
-                (selected_range.end, selected_range.start)
-            };
-
-            let range = start_ix.max(last_layout.visible_range_offset.start)
-                ..end_ix.min(last_layout.visible_range_offset.end);
+        for range in selected_display_ranges(state) {
+            let range = range.start.max(last_layout.visible_range_offset.start)
+                ..range.end.min(last_layout.visible_range_offset.end);
 
             if range.is_empty() {
                 continue;
@@ -4377,6 +4349,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )
             .into_vec()
         };
+        // Only while the highlight is painted, or the text would lose its contrast.
+        let runs = match state.selected_text_color {
+            Some(color)
+                if !is_empty
+                    && !state.is_code_editor()
+                    && window.is_window_active()
+                    && state.has_selection_focus(window, cx) =>
+            {
+                // The runs are read from the first visible line on.
+                let first = last_layout.visible_range_offset.start;
+                let selected: Vec<_> = selected_display_ranges(state)
+                    .into_iter()
+                    .map(|range| range.start.saturating_sub(first)..range.end.saturating_sub(first))
+                    .collect();
+                recolour_runs(runs, &selected, color)
+            }
+            _ => runs,
+        };
 
         let document_colors = state
             .extras
@@ -5528,6 +5518,74 @@ fn split_run_for_ime_underline(
     .into_iter()
     .filter(|run| run.len > 0)
     .collect()
+}
+
+/// The selected ranges in the displayed text, in document order, without empty ones.
+fn selected_display_ranges<M: InputModeKind>(state: &InputBaseState<M>) -> Vec<Range<usize>> {
+    let active_id = state.active_selection().id;
+    let mut ranges: Vec<_> = state
+        .selections
+        .iter()
+        .map(|selection| {
+            // IME composition replaces the active selection with a collapsed
+            // caret, so it never paints a selection highlight.
+            let marked = state
+                .ime_marked_range
+                .as_ref()
+                .filter(|marked| selection.id == active_id && !marked.is_empty());
+            match marked {
+                Some(marked) => marked.end..marked.end,
+                None => selection.start.min(selection.end)..selection.start.max(selection.end),
+            }
+        })
+        .filter(|range| !range.is_empty())
+        .map(|range| {
+            if state.masked {
+                masked_display_offset(&state.text, range.start)
+                    ..masked_display_offset(&state.text, range.end)
+            } else {
+                range
+            }
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    ranges
+}
+
+/// `runs` with the text of `ranges`, which are in order, in `color`.
+fn recolour_runs(runs: Vec<TextRun>, ranges: &[Range<usize>], color: Hsla) -> Vec<TextRun> {
+    let mut recoloured = Vec::with_capacity(runs.len() + 2 * ranges.len());
+    let mut run_start = 0;
+    for run in runs {
+        let run_end = run_start + run.len;
+        let mut done = run_start;
+        for range in ranges {
+            let (start, end) = (range.start.max(done), range.end.min(run_end));
+            if start >= end {
+                continue;
+            }
+            if done < start {
+                recoloured.push(TextRun {
+                    len: start - done,
+                    ..run.clone()
+                });
+            }
+            recoloured.push(TextRun {
+                len: end - start,
+                color,
+                ..run.clone()
+            });
+            done = end;
+        }
+        if done < run_end {
+            recoloured.push(TextRun {
+                len: run_end - done,
+                ..run
+            });
+        }
+        run_start = run_end;
+    }
+    recoloured
 }
 
 /// Whether any of these runs paints a glyph background, used to skip the background
@@ -10440,6 +10498,43 @@ mod tests {
                 .map(|run| (run.len, run.underline.is_some()))
                 .collect::<Vec<_>>(),
             vec![(2, false), (2, true), (3, true), (3, false)]
+        );
+    }
+
+    #[test]
+    fn selected_text_changes_colour_and_nothing_else() {
+        let run = |len, color| TextRun {
+            len,
+            font: gpui::font("test"),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let (plain, link, selected) = (gpui::black(), gpui::blue(), gpui::white());
+        let colours = |runs: Vec<TextRun>| -> Vec<_> {
+            runs.into_iter().map(|run| (run.len, run.color)).collect()
+        };
+        let runs = vec![run(4, plain), run(6, link)];
+
+        assert_eq!(
+            colours(recolour_runs(runs.clone(), &[1..2, 3..7], selected)),
+            [
+                (1, plain),
+                (1, selected),
+                (1, plain),
+                (1, selected),
+                (3, selected),
+                (3, link),
+            ]
+        );
+        assert_eq!(
+            colours(recolour_runs(runs.clone(), &[0..0, 10..20], selected)),
+            [(4, plain), (6, link)]
+        );
+        assert_eq!(
+            colours(recolour_runs(runs, &[0..99], selected)),
+            [(4, selected), (6, selected)]
         );
     }
 

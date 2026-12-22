@@ -537,6 +537,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
     pub(super) dims_disabled: bool,
+    pub(super) selected_text_color: Option<Hsla>,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
@@ -1158,6 +1159,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             touch_selection: Default::default(),
             disabled: false,
             dims_disabled: true,
+            selected_text_color: None,
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
@@ -1625,6 +1627,15 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_dims_disabled(&mut self, dims: bool, cx: &mut Context<Self>) {
         if self.dims_disabled != dims {
             self.dims_disabled = dims;
+            cx.notify();
+        }
+    }
+
+    /// The colour of selected text, or `None` to keep the text's own. A code editor ignores it,
+    /// since its text has the colours of its syntax.
+    pub fn set_selected_text_color(&mut self, color: Option<Hsla>, cx: &mut Context<Self>) {
+        if self.selected_text_color != color {
+            self.selected_text_color = color;
             cx.notify();
         }
     }
