@@ -536,6 +536,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
+    pub(super) dims_disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
@@ -1139,6 +1140,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selecting: false,
             touch_selection: Default::default(),
             disabled: false,
+            dims_disabled: true,
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
@@ -1599,6 +1601,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.disabled = disabled;
         self.undo_manager.set_enabled(self.is_editable());
         self
+    }
+
+    /// Whether disabled text is drawn at half its opacity. Turn it off when the text colour you set
+    /// is already the disabled one. Default is `true`.
+    pub fn set_dims_disabled(&mut self, dims: bool, cx: &mut Context<Self>) {
+        if self.dims_disabled != dims {
+            self.dims_disabled = dims;
+            cx.notify();
+        }
     }
 
     /// Set disabled mode. Disabling the input clears its undo and redo history.

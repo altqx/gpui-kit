@@ -4156,7 +4156,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let placeholder = self.placeholder.clone();
 
         let text_style = window.text_style();
-        let disabled = state.disabled;
+        let disabled = state.disabled && state.dims_disabled;
         let dim = |color: Hsla| if disabled { color.opacity(0.5) } else { color };
         let fg = dim(text_style.color);
         let (display_text, text_color) = if is_empty {

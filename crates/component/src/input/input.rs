@@ -237,6 +237,7 @@ pub struct Input {
     cleanable: bool,
     mask_toggle: bool,
     disabled: bool,
+    dims_disabled: bool,
     readonly: bool,
     bordered: bool,
     focus_bordered: bool,
@@ -353,6 +354,7 @@ impl Input {
             cleanable: false,
             mask_toggle: false,
             disabled: false,
+            dims_disabled: true,
             readonly: false,
             bordered: true,
             focus_bordered: true,
@@ -492,6 +494,13 @@ impl Input {
     /// Set to disable the input field.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Whether a disabled input draws its text at half opacity, default is `true`. Turn it off when
+    /// the text colour you set is already the disabled one.
+    pub fn dims_disabled(mut self, dims: bool) -> Self {
+        self.dims_disabled = dims;
         self
     }
 
@@ -762,6 +771,7 @@ impl RenderOnce for Input {
             cx,
         );
         state.set_disabled(self.disabled, cx);
+        state.set_dims_disabled(self.dims_disabled, cx);
         state.set_readonly(self.readonly, cx);
         state.set_text_align(text_align, cx);
         let custom = self.context_menu_builder.clone();
