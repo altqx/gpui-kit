@@ -4162,7 +4162,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let (display_text, text_color) = if is_empty {
             (
                 &Rope::from(placeholder.as_str()),
-                dim(state.editor_style.muted_foreground),
+                if state.disabled && !state.dims_disabled {
+                    text_style.color
+                } else {
+                    dim(state.editor_style.muted_foreground)
+                },
             )
         } else if state.masked {
             (
