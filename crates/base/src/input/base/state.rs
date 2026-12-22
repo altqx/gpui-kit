@@ -967,6 +967,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.iter().any(|sel| !sel.is_empty()) && !self.masked
     }
 
+    /// Whether the input can be edited and has a change to undo.
+    pub fn can_undo(&self) -> bool {
+        self.is_editable() && self.undo_manager.can_undo()
+    }
+
+    /// Whether the input can be edited and has an undone change to redo.
+    pub fn can_redo(&self) -> bool {
+        self.is_editable() && self.undo_manager.can_redo()
+    }
+
     pub fn context_menu_capabilities(&self) -> InputContextMenuCapabilities {
         let (go_to_definition, code_actions) = self.extras.context_menu_capabilities();
         InputContextMenuCapabilities::new()
@@ -6605,11 +6615,23 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
         cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
         assert_eq!((undos.get(), redos.get()), (1, 1));
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (false, false)
+        );
 
         // With a typed step, the input replays it and keeps the action.
         cx.simulate_input("a");
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (true, false)
+        );
         cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
         assert_eq!(input.read_with(cx, |state, _| state.value()), "");
+        assert_eq!(
+            input.read_with(cx, |state, _| (state.can_undo(), state.can_redo())),
+            (false, true)
+        );
         cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
         assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
         assert_eq!((undos.get(), redos.get()), (1, 1));
