@@ -13,6 +13,7 @@
 > - input: an input follows the window that draws it, so focus, blur and the caret work in a dialog whose view was made in another window.
 > - input: `dims_disabled(false)` on `Input` and `Textarea` draws disabled text and the placeholder in the colour the caller sets instead of at half their opacity.
 > - input: `aria_description` on `Input` and `Textarea`.
+> - input: `selection_colors` on `Input` and `Textarea` sets the colours of selected text and its background.
 > - input: `can_undo` and `can_redo` on the input states, for menus an application draws itself.
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)

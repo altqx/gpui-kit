@@ -129,6 +129,11 @@ impl TextInputState {
             .update(cx, |state, cx| state.set_disabled(disabled, cx)))
     }
 
+    pub(crate) fn set_selected_text_color(&self, color: Option<gpui::Hsla>, cx: &mut App) {
+        dispatch!(self, |state| state
+            .update(cx, |state, cx| state.set_selected_text_color(color, cx)))
+    }
+
     pub(crate) fn set_dims_disabled(&self, dims: bool, cx: &mut App) {
         dispatch!(self, |state| state
             .update(cx, |state, cx| state.set_dims_disabled(dims, cx)))

@@ -238,6 +238,7 @@ pub struct Input {
     mask_toggle: bool,
     disabled: bool,
     dims_disabled: bool,
+    selection_colors: Option<(Hsla, Hsla)>,
     readonly: bool,
     bordered: bool,
     focus_bordered: bool,
@@ -356,6 +357,7 @@ impl Input {
             mask_toggle: false,
             disabled: false,
             dims_disabled: true,
+            selection_colors: None,
             readonly: false,
             bordered: true,
             focus_bordered: true,
@@ -502,6 +504,13 @@ impl Input {
     /// Set to disable the input field.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The colours of selected text and its background. By default the background is the theme's
+    /// selection colour and the text keeps its own.
+    pub fn selection_colors(mut self, background: impl Into<Hsla>, text: impl Into<Hsla>) -> Self {
+        self.selection_colors = Some((background.into(), text.into()));
         self
     }
 
@@ -725,7 +734,9 @@ impl RenderOnce for Input {
                 muted_foreground: cx.theme().muted_foreground,
                 background: cx.theme().editor_background(),
                 border: cx.theme().border,
-                selection: cx.theme().selection,
+                selection: self
+                    .selection_colors
+                    .map_or(cx.theme().selection, |(background, _)| background),
                 caret: cx.theme().caret,
                 diagnostics: gpui_base::input::DiagnosticColors {
                     error: cx.theme().highlight_theme.style.status.error(cx),
@@ -780,6 +791,7 @@ impl RenderOnce for Input {
         );
         state.set_disabled(self.disabled, cx);
         state.set_dims_disabled(self.dims_disabled, cx);
+        state.set_selected_text_color(self.selection_colors.map(|(_, text)| text), cx);
         state.set_readonly(self.readonly, cx);
         state.set_text_align(text_align, cx);
         let custom = self.context_menu_builder.clone();
