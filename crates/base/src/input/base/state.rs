@@ -8,7 +8,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UTF16Selection, WeakFocusHandle, Window, actions, div, point,
+    Subscription, UTF16Selection, WeakFocusHandle, Window, WindowId, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
@@ -536,6 +536,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
+    pub(super) dims_disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
@@ -655,6 +656,11 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) emit_events: bool,
 
     _subscriptions: Vec<Subscription>,
+    /// The window `window_subscriptions` listen to.
+    window_id: WindowId,
+    window_subscriptions: [Subscription; 4],
+    /// Focused in `window_id`, by its own focus and blur events.
+    focused_there: bool,
 
     pub(super) auto_scroll: AutoScroll,
 }
@@ -1013,6 +1019,64 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .is_some_and(|focus| focus.is_focused(window) || focus.contains_focused(window, cx))
     }
 
+    fn observe_window(
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 4] {
+        [
+            // Blink the cursor when the window is active, pause when it's not.
+            cx.observe_window_activation(window, |input, window, cx| {
+                if !window.is_window_active() {
+                    input.cancel_mouse_gesture(cx);
+                }
+                if window.is_window_active() {
+                    let focus_handle = input.focus_handle.clone();
+                    if focus_handle.is_focused(window) {
+                        input.blink_cursor.update(cx, |blink_cursor, cx| {
+                            blink_cursor.start(cx);
+                        });
+                    }
+                }
+            }),
+            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
+            cx.on_focus(focus_handle, window, Self::on_focus),
+            cx.on_blur(focus_handle, window, Self::on_blur),
+        ]
+    }
+
+    /// Follows the input into the window that draws it, which need not be the one it was made in:
+    /// focus, blur, activation and bounds listeners each belong to one window. While two windows
+    /// draw the input, it stays with the one that has the focus.
+    pub(super) fn follow_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let window_id = window.window_handle().window_id();
+        if self.window_id == window_id {
+            return;
+        }
+        let focused_here = self.focus_handle.is_focused(window);
+        let still_focused_there = self.focused_there
+            && cx
+                .windows()
+                .iter()
+                .any(|open| open.window_id() == self.window_id);
+        if still_focused_there && !focused_here {
+            return;
+        }
+        self.window_id = window_id;
+        self.window_subscriptions = Self::observe_window(&self.focus_handle, window, cx);
+        self.focused_there = false;
+        if focused_here {
+            let input = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                _ = input.update(cx, |input, cx| {
+                    if !input.focused_there && input.focus_handle.is_focused(window) {
+                        input.on_focus(window, cx);
+                    }
+                });
+            });
+        }
+    }
+
     /// Build the engine. Each mode's own `new` sets its layout on top of this.
     fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
@@ -1033,24 +1097,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             }),
             // Observe the blink cursor to repaint the view when it changes.
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
-            // Blink the cursor when the window is active, pause when it's not.
-            cx.observe_window_activation(window, |input, window, cx| {
-                if !window.is_window_active() {
-                    input.cancel_mouse_gesture(cx);
-                }
-                if window.is_window_active() {
-                    let focus_handle = input.focus_handle.clone();
-                    if focus_handle.is_focused(window) {
-                        input.blink_cursor.update(cx, |blink_cursor, cx| {
-                            blink_cursor.start(cx);
-                        });
-                    }
-                }
-            }),
-            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
-            cx.on_focus(&focus_handle, window, Self::on_focus),
-            cx.on_blur(&focus_handle, window, Self::on_blur),
         ];
+        let window_subscriptions = Self::observe_window(&focus_handle, window, cx);
 
         let text_style = window.text_style();
 
@@ -1092,6 +1140,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selecting: false,
             touch_selection: Default::default(),
             disabled: false,
+            dims_disabled: true,
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
@@ -1159,6 +1208,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             silent_replace_text: false,
             emit_events: true,
             _subscriptions,
+            window_id: window.window_handle().window_id(),
+            window_subscriptions,
+            focused_there: false,
             _pending_update: false,
             cursor_line_end_affinity: false,
             auto_scroll: AutoScroll::default(),
@@ -1549,6 +1601,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.disabled = disabled;
         self.undo_manager.set_enabled(self.is_editable());
         self
+    }
+
+    /// Whether disabled text is drawn at half its opacity. Turn it off when the text colour you set
+    /// is already the disabled one. Default is `true`.
+    pub fn set_dims_disabled(&mut self, dims: bool, cx: &mut Context<Self>) {
+        if self.dims_disabled != dims {
+            self.dims_disabled = dims;
+            cx.notify();
+        }
     }
 
     /// Set disabled mode. Disabling the input clears its undo and redo history.
@@ -4622,6 +4683,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.focused_there = true;
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
         });
@@ -4629,6 +4691,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused_there = false;
         self.cancel_mouse_gesture(cx);
         self.revealed_viewport = None;
         if M::is_context_menu_open(self, cx) {
@@ -10846,6 +10909,123 @@ mod tests {
                 assert_eq!(s.value(), "你");
             });
         });
+    }
+
+    /// Shows the input beside another field, and only while it holds it, so a test can move the
+    /// input between windows.
+    struct InputSlot {
+        input: Option<Entity<crate::input::InputState>>,
+        other: FocusHandle,
+    }
+
+    impl InputSlot {
+        fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+            Self {
+                input: None,
+                other: cx.focus_handle().tab_stop(true),
+            }
+        }
+    }
+
+    impl Render for InputSlot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.input.clone())
+                .child(div().id("other").size(px(20.)).track_focus(&self.other))
+        }
+    }
+
+    /// A field that saves on blur keeps what was typed, however focus leaves it and however often
+    /// the input changes windows: a dialog's input is made in the window that opens the dialog.
+    #[gpui::test]
+    fn test_moved_input_reports_focus_and_blur_from_the_window_that_draws_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Theme::default());
+            super::super::init(cx);
+        });
+        let made_in = cx.add_window(InputSlot::new);
+        let input = made_in
+            .update(cx, |_, window, cx| {
+                cx.new(|cx| crate::input::InputState::new(window, cx))
+            })
+            .unwrap();
+        let first = cx.add_window(InputSlot::new);
+        let second = cx.add_window(InputSlot::new);
+
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&input, move |input, event: &InputEvent, cx| match event {
+                InputEvent::Focus => events.borrow_mut().push("focus".to_owned()),
+                InputEvent::Blur => events
+                    .borrow_mut()
+                    .push(format!("saved {}", input.read(cx).value())),
+                _ => {}
+            })
+        });
+
+        type Leave = fn(&mut InputSlot, &mut Window, &mut Context<InputSlot>);
+        let to_other_field: Leave = |slot, window, cx| window.focus(&slot.other, cx);
+        let by_tab: Leave = |_, window, cx| window.focus_next(cx);
+        let to_nothing: Leave = |_, window, cx| window.blur(cx);
+
+        for (shown, hidden, typed, leave) in [
+            (first, second, "57", to_other_field),
+            (second, first, "58", by_tab),
+            (first, second, "59", to_nothing),
+        ] {
+            hidden
+                .update(cx, |slot, _, cx| {
+                    slot.input = None;
+                    cx.notify();
+                })
+                .unwrap();
+            shown
+                .update(cx, |slot, window, cx| {
+                    slot.input = Some(input.clone());
+                    window.activate_window();
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            shown
+                .update(cx, |_, window, cx| {
+                    let focus = input.read(cx).focus_handle.clone();
+                    window.focus(&focus, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            shown
+                .update(cx, |_, window, cx| {
+                    input.update(cx, |input, cx| input.set_value(typed, window, cx));
+                })
+                .unwrap();
+            // The opener draws the input again while the dialog has its focus.
+            made_in
+                .update(cx, |slot, _, cx| {
+                    slot.input = Some(input.clone());
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            shown.update(cx, leave).unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                *events.borrow(),
+                ["focus".to_owned(), format!("saved {typed}")]
+            );
+            events.borrow_mut().clear();
+            made_in
+                .update(cx, |slot, _, cx| {
+                    slot.input = None;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     /// A keystroke right after a committed composition must be its own undo
