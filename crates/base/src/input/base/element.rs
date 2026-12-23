@@ -1569,7 +1569,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 if (selection_changed || reveal_on_resize) && !is_selected_all {
                     if selection_changed {
                         let safety_margin = match last_layout.text_align {
-                            TextAlign::Left => RIGHT_MARGIN,
+                            TextAlign::Left => state.end_margin(),
                             TextAlign::Right => px(0.),
                             TextAlign::Center => CURSOR_WIDTH,
                         };
@@ -4534,9 +4534,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 f64::from(f32::from(bounds.size.height)),
             )
         };
+        let end_margin = state.end_margin();
         let mut scroll_size = size(
-            if longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width {
-                longest_line_width + reserved_width + RIGHT_MARGIN
+            if longest_line_width + reserved_width + end_margin > bounds.size.width {
+                longest_line_width + reserved_width + end_margin
             } else {
                 longest_line_width
             },

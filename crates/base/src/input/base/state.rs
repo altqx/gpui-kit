@@ -961,6 +961,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         M::CODE_EDITOR
     }
 
+    /// The room kept free after the caret at the end of a line. In a single line it is the
+    /// caret's own width, so text that fits the field doesn't scroll.
+    pub(super) fn end_margin(&self) -> Pixels {
+        if self.is_single_line() {
+            CURSOR_WIDTH
+        } else {
+            RIGHT_MARGIN
+        }
+    }
+
     /// Whether the user is allowed to copy the selection out.
     ///
     /// A masked input keeps its value out of the clipboard.
@@ -3656,7 +3666,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // For Right alignment use 0 margin: the cursor indicator is clamped inside bounds
         // in layout_cursors, so shifting the text here would cause a first-click visual jump.
         let safety_margin = match last_layout.text_align {
-            TextAlign::Left => RIGHT_MARGIN,
+            TextAlign::Left => self.end_margin(),
             TextAlign::Right => px(0.),
             TextAlign::Center => CURSOR_WIDTH,
         };
@@ -10240,6 +10250,36 @@ mod tests {
                 );
             });
         });
+    }
+
+    #[gpui::test]
+    fn typing_in_a_single_line_scrolls_only_when_the_text_no_longer_fits(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| input.update(cx, |state, cx| state.focus(window, cx)));
+
+        let mut least_room = Pixels::MAX;
+        for _ in 0..1000 {
+            cx.simulate_input("i");
+            cx.run_until_parked();
+            let (room, scrolled) = input.read_with(&cx, |state, _| {
+                let layout = state.last_layout.as_ref().unwrap();
+                let room = layout.text_width - layout.lines[0].longest_width - CURSOR_WIDTH;
+                (room, state.scroll_handle.offset().x)
+            });
+            if room < px(0.) {
+                assert!(scrolled < px(0.), "text past the end must scroll");
+                assert!(
+                    least_room < RIGHT_MARGIN,
+                    "the last room was too wide to tell"
+                );
+                return;
+            }
+            assert_eq!(scrolled, px(0.), "{room:?} still free");
+            least_room = room;
+        }
+        panic!("the text never filled the field");
     }
 
     /// `replace_all` on a single-line input replaces the text, puts the
