@@ -2804,7 +2804,7 @@ pub(crate) mod test_fonts {
     pub(crate) const MONO: &str = "Mono";
 
     /// Layout-fixture highlight for inline code spans (requires [`InlineHighlight::code_style`]).
-    pub(crate) fn inline_code_layout_highlight(
+    pub(in crate::text) fn inline_code_layout_highlight(
         style: HighlightStyle,
         font_size_scale: Option<f32>,
     ) -> InlineHighlight {
