@@ -1756,7 +1756,9 @@ impl LineLayout {
 
         for (i, line) in self.wrapped_lines.iter().enumerate() {
             let x = x - self.row_x(i, last_layout.content_width);
-            if x <= line.width {
+            // Past its right edge, right-to-left text starts rather than ends.
+            let is_last = i + 1 == self.wrapped_lines.len();
+            if x <= line.width || (is_last && line.has_right_to_left()) {
                 return acc_len + line.closest_index_for_x(x);
             }
             acc_len += line.len;

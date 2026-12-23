@@ -25,7 +25,7 @@ use crate::{
     input::{
         RopeExt as _,
         blink_cursor::CURSOR_WIDTH,
-        display_map::{FontSpan, LineLayout, WINDOWED_LINE_MIN_BYTES},
+        display_map::{FontSpan, InputLine, LineLayout, WINDOWED_LINE_MIN_BYTES},
         long_lines::window_columns,
     },
 };
@@ -40,6 +40,10 @@ use super::{
 #[cfg(test)]
 #[path = "diagnostic_tests.rs"]
 mod diagnostic_tests;
+
+#[cfg(test)]
+#[path = "right_to_left_tests.rs"]
+mod right_to_left_tests;
 
 const UNNECESSARY_DIAGNOSTIC_FADE_OUT: f32 = 0.5;
 
@@ -1648,25 +1652,53 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
     ) -> Option<Path> {
-        let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
+        let rows = Self::layout_range_rows(&range, last_layout)?;
+        let outlines = if rows.iter().all(|row| row.len() == 1) {
+            vec![frame_outline_points(&rows.concat())]
+        } else {
+            let boxes = rows.iter().flatten();
+            boxes
+                .map(|corners| frame_outline_points(std::slice::from_ref(corners)))
+                .collect()
+        };
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
         let mut builder = gpui::PathBuilder::fill();
-        builder.move_to(origin + *points.first()?);
-        for point in points.iter().skip(1) {
-            builder.line_to(origin + *point);
+        for points in outlines {
+            builder.move_to(origin + *points.first()?);
+            for point in points.iter().skip(1) {
+                builder.line_to(origin + *point);
+            }
+            builder.close();
         }
-        builder.close();
         builder.build().ok()
+    }
+
+    /// One box for each row of [`Self::layout_range_rows`], around all of its boxes.
+    fn layout_range_corners(
+        range: &Range<usize>,
+        last_layout: &LastLayout,
+    ) -> Option<Vec<Corners<Point<Pixels>>>> {
+        let rows = Self::layout_range_rows(range, last_layout)?;
+        let around = |row: &Vec<Corners<Point<Pixels>>>| {
+            let (first, last) = (row.first()?, row.last()?);
+            Some(Corners {
+                top_right: last.top_right,
+                bottom_right: last.bottom_right,
+                ..*first
+            })
+        };
+        let corners: Vec<_> = rows.iter().filter_map(around).collect();
+        (!corners.is_empty()).then_some(corners)
     }
 
     /// Project a buffer range through the visible (non-folded) shaped lines.
     /// Half-open intersections give soft-wrap ends their trailing affinity and
     /// prevent ranges on later lines from painting an earlier line's first glyph.
-    fn layout_range_corners(
+    /// A row has one box, or several from left to right where it mixes reading directions.
+    fn layout_range_rows(
         range: &Range<usize>,
         last_layout: &LastLayout,
-    ) -> Option<Vec<Corners<Point<Pixels>>>> {
+    ) -> Option<Vec<Vec<Corners<Point<Pixels>>>>> {
         let range = range.start.max(last_layout.visible_range_offset.start)
             ..range.end.min(last_layout.visible_range_offset.end);
         if range.is_empty() {
@@ -1674,7 +1706,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let mut y = last_layout.visible_top;
-        let mut corners = Vec::new();
+        let mut rows = Vec::new();
         for (ix, (&line_offset, line)) in last_layout
             .visible_line_byte_offsets
             .iter()
@@ -1694,26 +1726,25 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let newline = is_last && range.start <= end && range.end > end;
                 if start_ix < end_ix || newline {
                     let row_x = line.row_x(row, last_layout.content_width);
-                    let left = row_x + shaped.x_for_index(start_ix.min(end) - offset);
-                    let right = row_x
-                        + if newline {
-                            shaped.width + last_layout.space_width
-                        } else {
-                            shaped.x_for_index(end_ix - offset)
-                        };
-                    corners.push(Corners {
-                        top_left: point(left, y),
-                        top_right: point(right, y),
-                        bottom_left: point(left, y + last_layout.line_height),
-                        bottom_right: point(right, y + last_layout.line_height),
-                    });
+                    let local = start_ix.min(end) - offset..end_ix.max(offset) - offset;
+                    let mut spans = shaped.x_spans(local);
+                    if newline {
+                        add_newline_cell(&mut spans, line, shaped, last_layout.space_width);
+                    }
+                    let corners = |span: Range<Pixels>| Corners {
+                        top_left: point(row_x + span.start, y),
+                        top_right: point(row_x + span.end, y),
+                        bottom_left: point(row_x + span.start, y + last_layout.line_height),
+                        bottom_right: point(row_x + span.end, y + last_layout.line_height),
+                    };
+                    rows.push(spans.into_iter().map(corners).collect());
                 }
                 offset = end;
                 y += last_layout.line_height;
             }
             y += spacer_below;
         }
-        (!corners.is_empty()).then_some(corners)
+        (!rows.is_empty()).then_some(rows)
     }
 
     fn layout_range_decorations(
@@ -3034,7 +3065,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         runs: &[TextRun],
         window: &mut Window,
     ) -> Vec<LineLayout> {
-        use crate::input::display_map::{InlineFragment, InputLine};
+        use crate::input::display_map::InlineFragment;
         let spans = state.token_spans();
         let cache = state
             .token_layout_cache
@@ -3344,7 +3375,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return vec![line_layout];
         }
 
-        use crate::input::display_map::{InlineFragment, InputLine};
+        use crate::input::display_map::InlineFragment;
 
         let mut lines = Vec::with_capacity(last_layout.visible_buffer_lines.len());
         // run_offset tracks position in the runs vec coordinate space (only visible line bytes).
@@ -3557,8 +3588,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         whitespace_indicators: Option<WhitespaceIndicators>,
         window: &mut Window,
     ) -> Option<LineLayout> {
-        use crate::input::display_map::InputLine;
-
         let slice = display_text.slice_line(line.buffer_line);
         if slice.len() < WINDOWED_LINE_MIN_BYTES {
             return None;
@@ -3886,6 +3915,33 @@ fn print_points_as_svg_path(
         );
         for p in points.iter().skip(1) {
             println!("L{},{}", p.x.as_f32() as i32, p.y.as_f32() as i32);
+        }
+    }
+}
+
+/// Adds the cell of a selected line break where the row's text ends: at the left of a
+/// right-to-left paragraph in a text area, else at the right.
+fn add_newline_cell(
+    spans: &mut SmallVec<[Range<Pixels>; 1]>,
+    line: &LineLayout,
+    row: &InputLine,
+    cell_width: Pixels,
+) {
+    let end = row.width + cell_width;
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.01);
+    if !row.has_right_to_left() {
+        if let Some(last) = spans.last_mut() {
+            last.end = end;
+        }
+    } else if line.align == TextAlign::Right && line.start_align() == TextAlign::Right {
+        match spans.first_mut() {
+            Some(first) if near(first.start, px(0.)) => first.start = -cell_width,
+            _ => spans.insert(0, -cell_width..px(0.)),
+        }
+    } else {
+        match spans.last_mut() {
+            Some(last) if near(last.end, row.width) => last.end = end,
+            _ => spans.push(row.width..end),
         }
     }
 }

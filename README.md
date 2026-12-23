@@ -16,6 +16,7 @@
 > - input: `selection_colors` on `Input` and `Textarea` sets the colours of selected text and its background.
 > - input: a single line uses its whole width before it scrolls, instead of keeping 10 px free after the caret.
 > - input: `can_undo` and `can_redo` on the input states, for menus an application draws itself.
+> - input: the caret, clicks and the selection follow right-to-left text. This needs [altqx/gpui](https://github.com/altqx/gpui) v0.3.0-hikari.18 or later instead of the published gpui; an application has to patch it in as this workspace does.
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 

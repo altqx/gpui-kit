@@ -1,6 +1,7 @@
 use crate::input::InputModeKind;
 use gpui::{App, Context, Pixels, Point, Window};
 use sum_tree::Bias;
+use unicode_bidi::{BidiClass, bidi_class};
 
 use crate::input::{
     InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
@@ -317,10 +318,25 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Whether Left and Right arrows are mirrored: a right-to-left paragraph
-    /// reads from the right, so Right moves back toward its start. Source code
-    /// stays left to right in any layout direction.
+    /// reads from the right, so Right moves back toward its start. A line
+    /// without letters follows the layout direction, and source code stays
+    /// left to right.
     pub(super) fn arrows_mirrored(&self, cx: &App) -> bool {
-        crate::LayoutDirection::global(cx).is_rtl() && !self.is_code_editor()
+        if self.is_code_editor() {
+            return false;
+        }
+        let line = self
+            .text
+            .slice_line(self.text.offset_to_point(self.cursor()).row);
+        let reads_right_to_left = |c: char| match bidi_class(c) {
+            BidiClass::L => Some(false),
+            BidiClass::R | BidiClass::AL => Some(true),
+            _ => None,
+        };
+        let text_direction = (!self.masked).then(|| line.chars().find_map(reads_right_to_left));
+        text_direction
+            .flatten()
+            .unwrap_or_else(|| crate::LayoutDirection::global(cx).is_rtl())
     }
 
     pub(super) fn left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {

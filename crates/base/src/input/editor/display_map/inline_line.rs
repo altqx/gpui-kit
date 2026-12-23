@@ -1,5 +1,6 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
+use smallvec::{SmallVec, smallvec};
 use std::{ops::Range, rc::Rc};
 
 use super::cell_index::CellIndex;
@@ -149,7 +150,7 @@ impl InputLine {
     }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
         match &self.content {
-            Content::Text(line) => line.x_for_index(ix),
+            Content::Text(line) => line.caret_x_for_index(ix),
             Content::Inline(fragments) => {
                 for f in fragments {
                     if ix < f.range.end || (ix == f.range.start && f.caret_before) {
@@ -162,7 +163,7 @@ impl InputLine {
     }
     pub(crate) fn closest_index_for_x(&self, x: Pixels) -> usize {
         match &self.content {
-            Content::Text(line) => line.closest_index_for_x(x),
+            Content::Text(line) => line.closest_caret_index_for_x(x),
             Content::Inline(fragments) => {
                 for f in fragments {
                     if let Some(cells) = &f.cells
@@ -188,6 +189,19 @@ impl InputLine {
                 self.len
             }
         }
+    }
+    /// Where the characters in `range` are drawn, from left to right: more than one span only
+    /// in a row that mixes reading directions, and none for an empty range in one.
+    pub(crate) fn x_spans(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 1]> {
+        match &self.content {
+            Content::Text(line) => line.x_spans_for_range(range),
+            Content::Inline(_) => {
+                smallvec![self.x_for_index(range.start)..self.x_for_index(range.end)]
+            }
+        }
+    }
+    pub(crate) fn has_right_to_left(&self) -> bool {
+        matches!(&self.content, Content::Text(line) if line.has_right_to_left())
     }
     /// The left and right edges of the characters in `range`, which lie in one fragment.
     /// Unlike [`Self::x_for_index`], an inlay at either end is outside them.

@@ -14961,7 +14961,7 @@ mod tests {
         let input = view.input;
         // Each Arabic letter is two bytes.
         let text = "مرحبا عالم";
-        let place = |cx: &mut VisualTestContext, offset: usize| {
+        let place_in = |cx: &mut VisualTestContext, text: &'static str, offset: usize| {
             cx.update(|window, cx| {
                 input.update(cx, |state, cx| {
                     state.set_value(text, window, cx);
@@ -14972,6 +14972,7 @@ mod tests {
                 });
             });
         };
+        let place = |cx: &mut VisualTestContext, offset: usize| place_in(cx, text, offset);
         let selection = |cx: &mut VisualTestContext| {
             input.read_with(cx, |state, _| {
                 let sel = state.active_selection();
@@ -15010,11 +15011,19 @@ mod tests {
         });
         assert_eq!(selection(&mut cx).2, text.find(' ').unwrap());
 
-        // Left to right keeps the logical meaning.
-        cx.update(|_, cx| crate::LayoutDirection::Ltr.set_global(cx));
-        place(&mut cx, 4);
-        cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
-        assert_eq!(selection(&mut cx).2, 6);
+        // The text decides, and the layout direction where it has no letters.
+        for (layout, text, after_right) in [
+            (crate::LayoutDirection::Ltr, text, 2),
+            (crate::LayoutDirection::Ltr, "hello", 5),
+            (crate::LayoutDirection::Ltr, "12345", 5),
+            (crate::LayoutDirection::Rtl, "hello", 5),
+            (crate::LayoutDirection::Rtl, "12345", 3),
+        ] {
+            cx.update(|_, cx| layout.set_global(cx));
+            place_in(&mut cx, text, 4);
+            cx.update(|window, cx| input.update(cx, |s, cx| s.right(&MoveRight, window, cx)));
+            assert_eq!(selection(&mut cx).2, after_right, "{text} in {layout:?}");
+        }
     }
 
     #[gpui::test]

@@ -2786,7 +2786,7 @@ pub(super) mod test_draw {
 }
 
 #[cfg(test)]
-pub(super) mod test_fonts {
+pub(crate) mod test_fonts {
     use gpui::{
         Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout,
         Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyph, ShapedRun, Size,
@@ -2882,6 +2882,43 @@ pub(super) mod test_fonts {
         let shaped_lines =
             SHAPED_LINE_RECORDER.with(|recorder| recorder.borrow_mut().take().unwrap_or_default());
         (result, shaped_lines)
+    }
+
+    /// Moves the glyphs of `runs` to where right-to-left text draws them, as native shaping does.
+    fn in_visual_order(text: &str, font_size: Pixels, runs: Vec<ShapedRun>) -> Vec<ShapedRun> {
+        let bidi = unicode_bidi::BidiInfo::new(text, None);
+        let paragraph = &bidi.paragraphs[0];
+        let (levels, level_runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        let glyphs: Vec<_> = runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| (run.font_id, glyph)))
+            .collect();
+        let mut position = px(0.);
+        let mut ordered: Vec<ShapedRun> = Vec::new();
+        for level_run in level_runs {
+            let mut in_run: Vec<_> = glyphs
+                .iter()
+                .filter(|(_, glyph)| level_run.contains(&glyph.index))
+                .collect();
+            if levels[level_run.start].is_rtl() {
+                in_run.reverse();
+            }
+            for (font_id, glyph) in in_run {
+                let glyph = ShapedGlyph {
+                    id: glyph.id,
+                    position: point(position, px(0.)),
+                    index: glyph.index,
+                    is_emoji: glyph.is_emoji,
+                };
+                position +=
+                    font_size * (WideMonoTextSystem::advance_units(*font_id) / UNITS_PER_EM);
+                ordered.push(ShapedRun {
+                    font_id: *font_id,
+                    glyphs: std::iter::once(glyph).collect(),
+                });
+            }
+        }
+        ordered
     }
 
     impl PlatformTextSystem for WideMonoTextSystem {
@@ -2990,6 +3027,9 @@ pub(super) mod test_fonts {
                     glyphs: glyphs.into_iter().collect(),
                 });
                 run_start += run.len;
+            }
+            if unicode_bidi::BidiInfo::new(text, None).has_rtl() {
+                shaped_runs = in_visual_order(text, font_size, shaped_runs);
             }
             let metrics = self.font_metrics(BODY_ID);
             LineLayout {
