@@ -178,7 +178,14 @@ pub(crate) fn init(cx: &mut App) {
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-delete", Cut, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -3204,6 +3211,40 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
+    /// Ends a drag, and offers what it selected as the primary selection on Linux.
+    pub(super) fn finish_selecting(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let selected = std::mem::take(&mut self.selecting) && event.button == MouseButton::Left;
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if selected && self.is_copyable() {
+            let texts = self.selected_texts();
+            cx.write_to_primary(ClipboardItem::new_string(texts.join("\n")));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = (selected, cx);
+    }
+
+    /// Pastes the primary selection at the pointer, as Linux desktops do on a middle click.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled || window.default_prevented() {
+            return;
+        }
+        self.undo_manager.break_transaction_coalescing();
+        self.focus(window, cx);
+        let (offset, line_end_affinity, _) = self.resolve_mouse_position(event.position);
+        self.move_to_with_affinity(offset, None, line_end_affinity, cx);
+        if self.is_editable()
+            && let Some(selection) = cx.read_from_primary()
+        {
+            self.insert_clipboard(selection, window, cx);
+        }
+    }
+
     pub(super) fn on_mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -3218,7 +3259,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.active_selection().is_empty() {
             self.active_selection_mut().reversed = false;
         }
-        self.selecting = false;
+        self.finish_selecting(event, cx);
         self.selected_unit = None;
         self.column_select_start = None;
         self.auto_scroll.stop();
@@ -6177,6 +6218,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                 MouseButton::Left,
                 window.listener_for(&entity, InputBaseState::on_mouse_down),
             )
+            .map(|this| {
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let this = this.on_mouse_down(
+                    MouseButton::Middle,
+                    window.listener_for(&entity, InputBaseState::on_middle_mouse_down),
+                );
+                this
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 window.listener_for(&entity, InputBaseState::on_mouse_down),
@@ -9717,6 +9766,62 @@ mod tests {
                     Some("hunter2".to_string())
                 );
             });
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn test_insert_and_delete_keys_use_the_clipboard(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state.default_value("one two"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            super::init(cx);
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.set_selected_range(0..4, cx);
+            });
+        });
+        for (keys, text) in [
+            ("shift-delete", "two"),
+            ("shift-delete", "two"),
+            ("end shift-insert", "twoone "),
+            ("shift-home ctrl-insert end shift-insert", "twoone twoone "),
+        ] {
+            cx.simulate_keystrokes(keys);
+            input.read_with(&cx, |state, _| assert_eq!(state.value(), text, "{keys}"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn test_middle_click_pastes_what_the_mouse_selected(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::build(cx, |state| state.default_value("one two"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        cx.run_until_parked();
+        let input = input_view.input;
+        let start = input.read_with(&cx, |state, _| {
+            state.last_bounds.unwrap().origin
+                + point(
+                    px(1.),
+                    state.last_layout.as_ref().unwrap().line_height * 0.5,
+                )
+        });
+        let none = gpui::Modifiers::default();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(start, MouseButton::Left, none);
+        }
+        cx.simulate_mouse_down(start, MouseButton::Middle, none);
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.value(), "oneone two");
+            assert_eq!(state.selected_range(), 3..3);
         });
     }
 
