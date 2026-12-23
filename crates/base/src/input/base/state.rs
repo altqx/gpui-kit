@@ -1628,6 +1628,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[allow(unused)]
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         self.undo_manager.set_enabled(self.is_editable());
         self
     }
@@ -1650,13 +1651,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// Set disabled mode. Disabling the input clears its undo and redo history.
+    /// Set disabled mode. Disabling the input clears its undo and redo history and takes it out of
+    /// the Tab order.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {
             return;
         }
 
         self.disabled = disabled;
+        self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         self.undo_manager.set_enabled(self.is_editable());
         if disabled {
             M::hide_context_menu(self, cx);
@@ -11016,6 +11019,34 @@ mod tests {
                 .size_full()
                 .children(self.input.clone())
                 .child(div().id("other").size(px(20.)).track_focus(&self.other))
+        }
+    }
+
+    #[gpui::test]
+    fn test_tab_skips_an_input_while_it_is_disabled(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::default());
+            super::super::init(cx);
+        });
+        let slot = cx.add_window(InputSlot::new);
+        let input = slot
+            .update(cx, |slot, window, cx| {
+                let input = cx.new(|cx| crate::input::InputState::new(window, cx));
+                slot.input = Some(input.clone());
+                cx.notify();
+                input
+            })
+            .unwrap();
+        for disabled in [true, false] {
+            input.update(cx, |input, cx| input.set_disabled(disabled, cx));
+            cx.run_until_parked();
+            slot.update(cx, |slot, window, cx| {
+                window.focus(&slot.other, cx);
+                window.focus_next(cx);
+                let skipped = slot.other.is_focused(window);
+                assert_eq!(skipped, disabled);
+            })
+            .unwrap();
         }
     }
 
