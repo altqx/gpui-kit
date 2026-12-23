@@ -1326,15 +1326,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         window.on_mouse_event({
             let state = self.state.clone();
-            move |_: &MouseUpEvent, phase, _, cx| {
+            move |event: &MouseUpEvent, phase, _, cx| {
                 if !phase.bubble() {
                     return;
                 }
 
                 // Stop auto-scroll when mouse up, and also stop selecting.
-                state.update(cx, |state, _| {
+                state.update(cx, |state, cx| {
                     state.auto_scroll.stop();
-                    state.selecting = false;
+                    state.finish_selecting(event, cx);
                     state.column_select_start = None;
                 });
             }
