@@ -132,6 +132,16 @@ type_complexity = "allow"
 # https://github.com/longbridge/gpui-kit/pull/2149
 useless_conversion = "allow"
 
+[patch.crates-io]
+accesskit_atspi_common = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+accesskit_unix = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+accesskit_windows = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+gpui = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+gpui_platform_linux = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+gpui_platform_windows = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+gpui_renderer_d3d11 = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+gpui_renderer_wgpu = { git = "https://github.com/altqx/gpui", rev = "bca4acc6b95740edd737db576a6eac6401d243c3" }
+
 # Keep Cargo's default of 256 codegen units. Incremental builds re-codegen
 # whole units, so with 16 units a one-line change in gpui-component or
 # gpui-base took about 50% more CPU to rebuild.

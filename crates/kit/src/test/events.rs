@@ -103,6 +103,7 @@ impl TestEventExt for Window {
                 keystroke,
                 is_held,
                 prefer_character_input: false,
+                numpad: false,
             }
             .to_platform_input(),
             cx,

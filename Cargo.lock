@@ -25,8 +25,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_consumer",
@@ -63,8 +62,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03e156ed3802e35eefe894ef2671bc6c889303d8a7e110b5e1b48f504b91362f"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_atspi_common",
@@ -81,8 +79,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_consumer",
@@ -3735,8 +3732,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3787,6 +3783,7 @@ dependencies = [
  "seahash",
  "serde",
  "serde_json",
+ "skrifa 0.44.0",
  "slotmap",
  "smallvec",
  "spin 0.10.1",
@@ -3794,7 +3791,7 @@ dependencies = [
  "taffy",
  "thiserror 2.0.20",
  "tiny-skia-path",
- "ttf-parser",
+ "unicode-bidi",
  "unicode-segmentation",
  "url",
  "usvg",
@@ -4898,8 +4895,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix",
@@ -5013,13 +5009,11 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows",
  "anyhow",
- "dunce",
  "futures",
  "gpui",
  "gpui_renderer_d3d11",
@@ -5051,8 +5045,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "anyhow",
  "etagere",
@@ -5069,10 +5062,10 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60"
+source = "git+https://github.com/altqx/gpui?rev=bca4acc6b95740edd737db576a6eac6401d243c3#bca4acc6b95740edd737db576a6eac6401d243c3"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "cosmic-text",
  "etagere",
@@ -5085,13 +5078,15 @@ dependencies = [
  "parking_lot",
  "profiling",
  "raw-window-handle",
+ "skrifa 0.44.0",
  "smallvec",
  "swash",
- "ttf-parser",
  "unicode-bidi",
+ "unicode-script",
  "unicode-segmentation",
  "web-sys",
  "wgpu 31.0.1",
+ "yeslogic-fontconfig-sys",
  "zed-font-kit 0.3.0",
 ]
 

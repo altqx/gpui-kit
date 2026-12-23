@@ -5183,25 +5183,24 @@ mod tests {
             is_emoji: false,
         })
         .collect();
-        let wrapped = Arc::new(WrappedLineLayout {
-            unwrapped_layout: Arc::new(LineLayout {
-                font_size: px(16.),
-                width: px(56.),
-                ascent: px(12.),
-                descent: px(4.),
-                runs: vec![ShapedRun {
-                    font_id: gpui::FontId(0),
-                    glyphs,
-                }],
-                len: text.len(),
-            }),
-            wrap_boundaries: smallvec::smallvec![WrapBoundary {
-                run_ix: 0,
-                glyph_ix: 4,
+        let mut wrapped = WrappedLineLayout::default();
+        wrapped.unwrapped_layout = Arc::new(LineLayout {
+            font_size: px(16.),
+            width: px(56.),
+            ascent: px(12.),
+            descent: px(4.),
+            runs: vec![ShapedRun {
+                font_id: gpui::FontId(0),
+                glyphs,
             }],
-            wrap_width: Some(px(32.)),
+            len: text.len(),
         });
-        let lines = [wrapped];
+        wrapped.wrap_boundaries = smallvec::smallvec![WrapBoundary {
+            run_ix: 0,
+            glyph_ix: 4,
+        }];
+        wrapped.wrap_width = Some(px(32.));
+        let lines = [Arc::new(wrapped)];
         let layout = SelectionLayout {
             lines: &lines,
             len: text.len(),

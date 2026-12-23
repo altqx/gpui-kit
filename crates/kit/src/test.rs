@@ -538,6 +538,7 @@ pub(crate) fn press_key(window: &mut Window, key: Keystroke, cx: &mut App) {
                 keystroke: key.clone(),
                 is_held: false,
                 prefer_character_input: false,
+                numpad: false,
             }
             .to_platform_input(),
             cx,

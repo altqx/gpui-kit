@@ -1825,6 +1825,7 @@ mod tests {
                 keystroke: keystroke.clone(),
                 is_held: false,
                 prefer_character_input: false,
+                numpad: false,
             });
             cx.simulate_event(KeyUpEvent { keystroke });
             assert_eq!(retries.get(), 2);

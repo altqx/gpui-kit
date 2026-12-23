@@ -509,6 +509,7 @@ fn press_context_menu_key(handle: AnyWindowHandle, key: &str, cx: &mut TestAppCo
                 keystroke: keystroke.clone(),
                 is_held: false,
                 prefer_character_input: false,
+                numpad: false,
             }
             .to_platform_input(),
             cx,

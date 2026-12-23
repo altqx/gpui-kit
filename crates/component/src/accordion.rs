@@ -554,6 +554,7 @@ mod tests {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
+            numpad: false,
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
     }

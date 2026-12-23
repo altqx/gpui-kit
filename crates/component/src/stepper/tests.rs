@@ -43,6 +43,7 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
         keystroke: keystroke.clone(),
         is_held: false,
         prefer_character_input: false,
+        numpad: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });
 }

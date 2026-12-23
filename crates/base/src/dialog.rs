@@ -799,6 +799,7 @@ mod tests {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
+            numpad: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
         cx.run_until_parked();
