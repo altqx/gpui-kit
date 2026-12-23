@@ -14940,6 +14940,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn right_to_left_lines_end_where_lines_wrap(cx: &mut TestAppContext) {
+        let view = multi_line(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        let input = view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value("مرحبا", window, cx));
+            window.draw(cx).clear(cx);
+            let layout = input.read(cx).last_layout.clone().unwrap();
+            let line = &layout.lines[0];
+            let right = line.row_x(0, layout.content_width) + line.wrapped_lines[0].width;
+            assert_eq!(Some(right), layout.wrap_width);
+        });
+    }
+
+    #[gpui::test]
     fn test_rtl_arrow_keys_move_visually(cx: &mut TestAppContext) {
         let view = multi_line(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);

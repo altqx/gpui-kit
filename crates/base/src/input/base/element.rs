@@ -4293,7 +4293,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             lines: Rc::new(vec![]),
             cursor_bounds: None,
             text_align: state.text_align,
-            content_width: bounds.size.width,
+            // The edge lines wrap at is also the one they align to.
+            content_width: wrap_width.unwrap_or(bounds.size.width),
         };
 
         let run = TextRun {
