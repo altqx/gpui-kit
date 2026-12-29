@@ -189,14 +189,6 @@ fn panel_menu(
         })
 }
 
-/// The payload for dragging the tab at `ix` out of its group, or `None` when
-/// this group must not be rearranged.
-///
-/// The guard is the skin's. [`TabGroupContext::drag_panel`] answers for any
-/// tab in range whether or not the group may be rearranged, so a tab bar that
-/// forgets to ask [`TabGroupContext::is_draggable`] makes a group that has
-/// nowhere to go — a dock's last group, a locked dock — draggable anyway. The
-/// old dock asked the same question, spelled `state.draggable`.
 /// The panel menu button's focus, kept per group so the header's arrow keys
 /// can reach it.
 fn menu_button_focus(group: &TabGroupContext, window: &mut Window, cx: &mut App) -> FocusHandle {
@@ -252,6 +244,14 @@ fn header_arrow_key(
     }
 }
 
+/// The payload for dragging the tab at `ix` out of its group, or `None` when
+/// this group must not be rearranged.
+///
+/// The guard is the skin's. [`TabGroupContext::drag_panel`] answers for any
+/// tab in range whether or not the group may be rearranged, so a tab bar that
+/// forgets to ask [`TabGroupContext::is_draggable`] makes a group that has
+/// nowhere to go — a dock's last group, a locked dock — draggable anyway. The
+/// old dock asked the same question, spelled `state.draggable`.
 fn tab_drag(group: &TabGroupContext, ix: usize, cx: &App) -> Option<DragPanel> {
     group
         .is_draggable()

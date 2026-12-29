@@ -873,6 +873,7 @@ impl Example {
             directories: true,
             multiple: false,
             prompt: Some("Select a source file".into()),
+            ..Default::default()
         });
 
         let view = cx.entity();

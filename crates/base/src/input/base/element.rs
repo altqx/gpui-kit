@@ -4323,7 +4323,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             lines: Rc::new(vec![]),
             cursor_bounds: None,
             text_align: state.text_align,
-            // The edge lines wrap at is also the one they align to.
             content_width: wrap_width.unwrap_or(bounds.size.width),
         };
 
@@ -4383,7 +4382,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )
             .into_vec()
         };
-        // Only while the highlight is painted, or the text would lose its contrast.
         let runs = match state.selected_text_color {
             Some(color)
                 if !is_empty
@@ -4394,9 +4392,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 let first = last_layout.visible_range_offset.start;
                 let selected: Vec<_> = selected_display_ranges(state)
                     .into_iter()
-                    .map(|range| range.start.saturating_sub(first)..range.end.saturating_sub(first))
+                    .map(|range| {
+                        let range =
+                            range.start.saturating_sub(first)..range.end.saturating_sub(first);
+                        (range, color)
+                    })
                     .collect();
-                recolour_runs(runs, &selected, color)
+                split_runs_by_bg_segments(0, &runs, &selected)
             }
             _ => runs,
         };
@@ -4404,6 +4406,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let document_colors = state
             .extras
             .document_color_swatches(&text, &last_layout.visible_range);
+        let document_text_colors: Vec<_> = document_colors
+            .iter()
+            .map(|(range, background)| (range.clone(), contrast_text_color(*background)))
+            .collect();
 
         // Create shaped lines for whitespace indicators before layout
         let whitespace_indicators =
@@ -4431,7 +4437,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             text_window.as_ref(),
             text_size,
             &runs,
-            &document_colors,
+            &document_text_colors,
             whitespace_indicators.clone(),
             window,
         );
@@ -4663,7 +4669,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     Some(&visible),
                     text_size,
                     &runs,
-                    &document_colors,
+                    &document_text_colors,
                     whitespace_indicators,
                     window,
                 );
@@ -5540,7 +5546,6 @@ fn split_run_for_ime_underline(
     .collect()
 }
 
-/// The selected ranges in the displayed text, in document order, without empty ones.
 fn selected_display_ranges<M: InputModeKind>(state: &InputBaseState<M>) -> Vec<Range<usize>> {
     let active_id = state.active_selection().id;
     let mut ranges: Vec<_> = state
@@ -5572,52 +5577,24 @@ fn selected_display_ranges<M: InputModeKind>(state: &InputBaseState<M>) -> Vec<R
     ranges
 }
 
-/// `runs` with the text of `ranges`, which are in order, in `color`.
-fn recolour_runs(runs: Vec<TextRun>, ranges: &[Range<usize>], color: Hsla) -> Vec<TextRun> {
-    let mut recoloured = Vec::with_capacity(runs.len() + 2 * ranges.len());
-    let mut run_start = 0;
-    for run in runs {
-        let run_end = run_start + run.len;
-        let mut done = run_start;
-        for range in ranges {
-            let (start, end) = (range.start.max(done), range.end.min(run_end));
-            if start >= end {
-                continue;
-            }
-            if done < start {
-                recoloured.push(TextRun {
-                    len: start - done,
-                    ..run.clone()
-                });
-            }
-            recoloured.push(TextRun {
-                len: end - start,
-                color,
-                ..run.clone()
-            });
-            done = end;
-        }
-        if done < run_end {
-            recoloured.push(TextRun {
-                len: run_end - done,
-                ..run
-            });
-        }
-        run_start = run_end;
-    }
-    recoloured
-}
-
 /// Whether any of these runs paints a glyph background, used to skip the background
 /// paint pass for lines without highlights.
 fn has_background(runs: &[TextRun]) -> bool {
     runs.iter().any(|run| run.background_color.is_some())
 }
 
+fn contrast_text_color(background: Hsla) -> Hsla {
+    if background.l >= 0.5 {
+        gpui::black()
+    } else {
+        gpui::white()
+    }
+}
+
 fn split_runs_by_bg_segments(
     start_offset: usize,
     runs: &[TextRun],
-    bg_segments: &[(Range<usize>, Hsla)],
+    text_colors: &[(Range<usize>, Hsla)],
 ) -> Vec<TextRun> {
     let mut result = vec![];
 
@@ -5626,7 +5603,7 @@ fn split_runs_by_bg_segments(
         let mut run_start = cursor;
         let run_end = cursor + run.len;
 
-        for (bg_range, bg_color) in bg_segments {
+        for (bg_range, text_color) in text_colors {
             if run_end <= bg_range.start || run_start >= bg_range.end {
                 continue;
             }
@@ -5643,17 +5620,12 @@ fn split_runs_by_bg_segments(
             // Add the overlapping part with background color
             let overlap_start = run_start.max(bg_range.start);
             let overlap_end = run_end.min(bg_range.end);
-            let text_color = if bg_color.l >= 0.5 {
-                gpui::black()
-            } else {
-                gpui::white()
-            };
 
             let run_len = overlap_end.saturating_sub(overlap_start);
             if run_len > 0 {
                 result.push(TextRun {
                     len: run_len,
-                    color: text_color,
+                    color: *text_color,
                     ..run.clone()
                 });
 
@@ -10674,9 +10646,16 @@ mod tests {
             runs.into_iter().map(|run| (run.len, run.color)).collect()
         };
         let runs = vec![run(4, plain), run(6, link)];
+        let select = |ranges: &[Range<usize>]| {
+            let selected: Vec<_> = ranges
+                .iter()
+                .map(|range| (range.clone(), selected))
+                .collect();
+            colours(split_runs_by_bg_segments(0, &runs, &selected))
+        };
 
         assert_eq!(
-            colours(recolour_runs(runs.clone(), &[1..2, 3..7], selected)),
+            select(&[1..2, 3..7]),
             [
                 (1, plain),
                 (1, selected),
@@ -10686,14 +10665,8 @@ mod tests {
                 (3, link),
             ]
         );
-        assert_eq!(
-            colours(recolour_runs(runs.clone(), &[0..0, 10..20], selected)),
-            [(4, plain), (6, link)]
-        );
-        assert_eq!(
-            colours(recolour_runs(runs, &[0..99], selected)),
-            [(4, selected), (6, selected)]
-        );
+        assert_eq!(select(&[0..0, 10..20]), [(4, plain), (6, link)]);
+        assert_eq!(select(&[0..99]), [(4, selected), (6, selected)]);
     }
 
     #[test]
@@ -10899,8 +10872,11 @@ mod tests {
             TextRun { len: 24, ..run },
         ];
 
-        let bg_segments = vec![(8..12, gpui::red()), (12..18, gpui::blue())];
-        let result = split_runs_by_bg_segments(5, &runs, &bg_segments);
+        let text_colors = vec![
+            (8..12, contrast_text_color(gpui::red())),
+            (12..18, contrast_text_color(gpui::blue())),
+        ];
+        let result = split_runs_by_bg_segments(5, &runs, &text_colors);
         assert_eq!(
             result.iter().map(|run| run.len).collect::<Vec<_>>(),
             vec![3, 2, 2, 5, 1, 23]

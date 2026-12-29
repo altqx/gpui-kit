@@ -452,7 +452,7 @@ impl InputHighlighter for SyntectInputHighlighter {
 fn brace_fold_ranges(text: &str, highlights: &[(Range<usize>, &'static str)]) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
-    let mut line_number = 0;
+    let mut line_number = 0usize;
     let mut quoted = highlights
         .iter()
         .filter(|(_, name)| {

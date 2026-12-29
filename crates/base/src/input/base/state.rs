@@ -11449,8 +11449,6 @@ mod tests {
         });
     }
 
-    /// Shows the input beside another field, and only while it holds it, so a test can move the
-    /// input between windows.
     struct InputSlot {
         input: Option<Entity<crate::input::InputState>>,
         other: FocusHandle,
@@ -11502,8 +11500,6 @@ mod tests {
         }
     }
 
-    /// A field that saves on blur keeps what was typed, however focus leaves it and however often
-    /// the input changes windows: a dialog's input is made in the window that opens the dialog.
     #[gpui::test]
     fn test_moved_input_reports_focus_and_blur_from_the_window_that_draws_it(
         cx: &mut TestAppContext,
@@ -11569,7 +11565,6 @@ mod tests {
                     input.update(cx, |input, cx| input.set_value(typed, window, cx));
                 })
                 .unwrap();
-            // The opener draws the input again while the dialog has its focus.
             made_in
                 .update(cx, |slot, _, cx| {
                     slot.input = Some(input.clone());
