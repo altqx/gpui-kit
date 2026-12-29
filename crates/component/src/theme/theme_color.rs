@@ -129,7 +129,9 @@ pub struct ThemeColor {
     pub group_box: Hsla,
     /// Text color for GroupBox.
     pub group_box_foreground: Hsla,
-    pub group_box_title_foreground: Hsla,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) group_box_title_foreground: Option<Hsla>,
     /// Input caret color (Blinking cursor).
     pub caret: Hsla,
     /// Chart 1 color (`chart.1` in the theme file).
@@ -358,7 +360,6 @@ macro_rules! define_theme_tokens {
         /// legacy fields remain public so existing theme files and direct field
         /// access continue to work unchanged.
         #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-        #[non_exhaustive]
         pub struct ThemeTokens {
             $(pub $field: ThemeToken,)+
         }
@@ -444,7 +445,6 @@ define_theme_tokens! {
     button_warning_hover,
     group_box,
     group_box_foreground,
-    group_box_title_foreground,
     caret,
     chart_1,
     chart_2,
