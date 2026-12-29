@@ -2,6 +2,7 @@ use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
 use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
@@ -907,23 +908,21 @@ impl RenderOnce for Calendar {
                                 .today(date == today)
                                 .focused(date.month() as u32 == m && keyboard_day == Some(date))
                         };
-                        let mut item =
+                        let item =
                             CalendarItem::new(format!("calendar-{date}-{offset}-{week_index}"), st)
                                 .with_label((self.label)(st.kind(), date.day() as i32))
                                 .role(Role::GridCell)
                                 .aria_label(date.to_string())
-                                .aria_selected(st.is_active());
-                        if st.is_focused() {
-                            item = item.aria_active_descendant();
-                        }
-                        if !st.is_disabled() {
-                            let entity = self.state.clone();
-                            item = item.on_click(move |_, _, cx| {
-                                entity.update(cx, |s, cx| {
-                                    s.activate_date(date, cx);
-                                })
-                            });
-                        }
+                                .aria_selected(st.is_active())
+                                .when(st.is_focused(), |item| item.aria_active_descendant())
+                                .when(!st.is_disabled(), |item| {
+                                    let entity = self.state.clone();
+                                    item.on_click(move |_, _, cx| {
+                                        entity.update(cx, |s, cx| {
+                                            s.activate_date(date, cx);
+                                        })
+                                    })
+                                });
                         week_row = week_row.child((self.item)(item, st, window, cx));
                     }
                     month = month.child(week_row);
