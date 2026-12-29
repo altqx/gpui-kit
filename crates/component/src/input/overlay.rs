@@ -546,13 +546,17 @@ mod tests {
     fn opening_search_finds_a_selection_with_a_tab_or_line_break(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let cx = cx.add_empty_window();
-        for selection in ["a\tb", "a\nb"] {
+        for (selection, query, label) in [
+            ("a\tb", "a\tb", "1/2"),
+            ("a\nb", "a\nb", "1/2"),
+            ("\n", "", "0/0"),
+        ] {
             cx.update(|window, cx| {
                 let state =
                     cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true));
                 state.update(cx, |state, cx| {
                     state.set_value(format!("x {selection} y {selection}"), window, cx);
-                    state.set_selected_range(2..5, cx);
+                    state.set_selected_range(2..2 + selection.len(), cx);
                     state.open_search(false, cx);
                 });
 
@@ -560,8 +564,8 @@ mod tests {
                 for _ in 0..2 {
                     host.sync(&state, window, cx);
                     let session = state.read(cx).search_session();
-                    assert_eq!(session.query, selection);
-                    assert_eq!(session.matcher.label(), "1/2");
+                    assert_eq!(session.query, query);
+                    assert_eq!(session.matcher.label(), label);
                 }
             });
         }

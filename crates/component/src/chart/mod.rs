@@ -674,11 +674,18 @@ where
 }
 
 pub(crate) fn set_series<P>(props: &mut Vec<Option<P>>, series_count: usize, value: P) {
-    let ix = series_count.saturating_sub(1);
-    if props.len() <= ix {
-        props.resize_with(ix + 1, || None);
+    let Some(last) = series_count.checked_sub(1) else {
+        return props.push(Some(value));
+    };
+    if props.len() <= last {
+        props.resize_with(last + 1, || None);
     }
-    props[ix] = Some(value);
+    if props[last].is_some()
+        && let Some(unset) = props[..last].iter().rposition(Option::is_none)
+    {
+        props[unset..=last].rotate_left(1);
+    }
+    props[last] = Some(value);
 }
 
 #[cfg(test)]
@@ -687,11 +694,27 @@ mod tests {
 
     use gpui::{Hsla, SharedString, TestAppContext, blue, div, green, point, px, red, size};
 
-    use super::TooltipContent;
+    use super::{TooltipContent, set_series};
     use crate::{
         chart::PieChart,
         plot::{Plot, tooltip::Tooltip},
     };
+
+    #[test]
+    fn a_series_property_follows_its_series_or_the_order_of_the_list() {
+        let mut after_each = vec![];
+        set_series(&mut after_each, 2, "b");
+        set_series(&mut after_each, 3, "c");
+        assert_eq!(after_each, [None, Some("b"), Some("c")]);
+
+        let mut listed = vec![];
+        for color in ["a", "b", "c"] {
+            set_series(&mut listed, 3, color);
+        }
+        assert_eq!(listed, [Some("a"), Some("b"), Some("c")]);
+        set_series(&mut listed, 3, "d");
+        assert_eq!(listed, [Some("a"), Some("b"), Some("d")]);
+    }
 
     fn chart() -> PieChart<f32> {
         PieChart::new([1., 2.])

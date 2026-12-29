@@ -152,6 +152,12 @@ impl DiffFile {
         let mut source = String::new();
         let mut lines: Vec<(usize, Range<usize>)> = Vec::new();
         for (first, text) in parts {
+            if !source.is_empty() && !source.ends_with('\n') {
+                source.push('\n');
+                if let Some((_, range)) = lines.last_mut() {
+                    range.end = source.len();
+                }
+            }
             debug_assert!(
                 lines.last().is_none_or(|(line, _)| first.max(1) > *line),
                 "excerpt parts must come in file order without overlap"
@@ -166,14 +172,8 @@ impl DiffFile {
                     }),
             );
             source.push_str(text);
-            if !text.is_empty() && !text.ends_with('\n') {
-                source.push('\n');
-                if let Some((_, range)) = lines.last_mut() {
-                    range.end = source.len();
-                }
-            }
         }
-        Self::reference(path.into(), source, lines)
+        Self::reference(path.into(), source, lines).into_excerpt()
     }
 
     fn reference(path: SharedString, source: String, lines: Vec<(usize, Range<usize>)>) -> Self {
@@ -361,6 +361,9 @@ mod tests {
             file.text_for_lines(DiffSide::Modified, 90, 120),
             "fn b() {}\nfn c() {}\n"
         );
+
+        let cut = DiffFile::excerpts("x", [(10, "foo")]);
+        assert_eq!(cut.text_for_lines(DiffSide::Modified, 10, 10), "foo");
     }
 
     #[test]

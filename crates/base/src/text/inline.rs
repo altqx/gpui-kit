@@ -1775,7 +1775,7 @@ impl Element for Inline {
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
-                        && let Some(click) = link_click(&link.url, event)
+                        && let Some(click) = link_click(&link.url, hitbox.bounds, event)
                     {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();

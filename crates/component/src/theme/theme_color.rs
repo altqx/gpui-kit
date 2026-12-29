@@ -358,6 +358,7 @@ macro_rules! define_theme_tokens {
         /// legacy fields remain public so existing theme files and direct field
         /// access continue to work unchanged.
         #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[non_exhaustive]
         pub struct ThemeTokens {
             $(pub $field: ThemeToken,)+
         }

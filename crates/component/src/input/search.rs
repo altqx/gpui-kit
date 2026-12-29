@@ -157,8 +157,13 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
 
         self.search_input.update(cx, |this, cx| {
             if selected_text.len() > 0 {
-                self.query = selected_text.to_string().into();
-                this.set_value(self.query.clone(), window, cx);
+                let query = gpui::SharedString::from(selected_text.to_string());
+                this.set_value(query.clone(), window, cx);
+                self.query = if this.value().is_empty() {
+                    gpui::SharedString::default()
+                } else {
+                    query
+                };
             }
             this.select_all(window, cx);
         });

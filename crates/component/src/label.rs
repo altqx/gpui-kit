@@ -281,7 +281,7 @@ fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
     let mut offsets = Vec::with_capacity(text.len());
     for (start, ch) in text.char_indices() {
         let range = start..start + ch.len_utf8();
-        for lower_ch in ch.to_lowercase() {
+        for lower_ch in fold_case(ch) {
             lower.push(lower_ch);
             for _ in 0..lower_ch.len_utf8() {
                 offsets.push(range.clone());
@@ -291,13 +291,15 @@ fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
     (lower, offsets)
 }
 
+fn fold_case(ch: char) -> impl Iterator<Item = char> {
+    ch.to_lowercase()
+        .map(|lower| if lower == 'ς' { 'σ' } else { lower })
+}
+
 /// The byte ranges of `text` that case-insensitively equal `query`, without
 /// overlaps.
 fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .collect::<Vec<_>>();
+    let query = query.chars().flat_map(fold_case).collect::<Vec<_>>();
     let mut ranges = Vec::new();
     if query.is_empty() {
         return ranges;
@@ -321,7 +323,7 @@ fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 fn match_len(text: &str, query: &[char]) -> Option<usize> {
     let mut rest = query;
     for (offset, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
+        for lower in fold_case(ch) {
             let (first, tail) = rest.split_first()?;
             if *first != lower {
                 return None;
@@ -375,13 +377,16 @@ mod tests {
         let label = Label::new(text).highlights("İ");
         assert_eq!(label.highlight_ranges(text), vec![0..2, 2..4]);
 
-        let text = "ΟΔΟΣ";
-        for highlights in [
-            HighlightsMatch::Full(text.into()),
-            HighlightsMatch::Prefix(text.into()),
-        ] {
-            let label = Label::new(text).highlights(highlights);
-            assert_eq!(label.highlight_ranges(text), vec![0..text.len()]);
+        for (text, query) in [("ΟΔΟΣ", "ΟΔΟΣ"), ("οδος", "ΟΔΟΣ"), ("ΟΔΟΣ", "οδος")]
+        {
+            for highlights in [
+                HighlightsMatch::Full(query.into()),
+                HighlightsMatch::Prefix(query.into()),
+            ] {
+                let label = Label::new(text).highlights(highlights);
+                assert_eq!(label.highlight_ranges(text), vec![0..text.len()]);
+            }
+            assert_eq!(match_ranges(text, query), vec![0..text.len()]);
         }
     }
 

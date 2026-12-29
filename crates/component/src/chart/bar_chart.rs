@@ -724,16 +724,24 @@ where
         } else {
             (0., 0.)
         };
-        let value_end_gap = if let Some(label_fn) = self.label.as_ref() {
+        let (value_end_gap, negative_value_gap) = if let Some(label_fn) = self.label.as_ref() {
             self.data
                 .iter()
-                .map(|v| measure_text_width(&label_fn(v), font_size, window))
-                .fold(0f32, f32::max)
-                + TEXT_GAP * 2.
+                .fold((TEXT_GAP * 2., 0f32), |(widest, widest_negative), v| {
+                    let width = measure_text_width(&label_fn(v), font_size, window) + TEXT_GAP * 2.;
+                    if is_negative(v) {
+                        (widest, widest_negative.max(width))
+                    } else {
+                        (widest.max(width), widest_negative)
+                    }
+                })
         } else {
-            TEXT_GAP * 4.
+            (TEXT_GAP * 4., 0.)
         };
-        (band_gap, value_end_gap.max(negative_label_gap))
+        (
+            band_gap.max(negative_value_gap),
+            value_end_gap.max(negative_label_gap),
+        )
     }
 
     /// The extent `(start, length)` of the bars along the value axis, which the
@@ -1479,6 +1487,37 @@ mod tests {
             .value_axis_label_placement(AxisLabelPlacement::Inside);
         assert_eq!(outside.value_axis_gap(), super::VALUE_AXIS_GAP);
         assert_eq!(inside.value_axis_gap(), 0.);
+    }
+
+    #[gpui::test]
+    fn a_negative_value_label_fits_beside_the_longest_bar(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(300.), px(100.)));
+        for alignment in [BarAlignment::Left, BarAlignment::Right] {
+            let mut bars = BarChart::new([10., -10.])
+                .band(|d: &f64| SharedString::from(format!("{d}")))
+                .value(|d: &f64| *d)
+                .label(|_| "-1,234,567.89")
+                .alignment(alignment)
+                .label_axis(false);
+            let (width, frame) = cx.update(|window, _| {
+                bars.horizontal_gaps = bars.measure_horizontal_gaps(window);
+                let scale = bars.band_scale(bounds).unwrap();
+                (
+                    measure_text_width(&"-1,234,567.89".into(), px(TEXT_SIZE), window),
+                    bars.bar_frame(&-10., &scale, bounds).unwrap(),
+                )
+            });
+            let room = match alignment {
+                BarAlignment::Left => frame.origin.x,
+                _ => 300. - frame.origin.x - frame.size.width,
+            };
+            assert!(
+                width > 0. && room >= width,
+                "{alignment:?}: {room} < {width}"
+            );
+        }
     }
 
     /// A tooltip row shows its bar's color: a solid fill as is, a

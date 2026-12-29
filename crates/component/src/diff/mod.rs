@@ -2263,8 +2263,9 @@ fn line_extras(
     let line = &document.lines(side)[ix];
     let ending = &document.source(side)[line.content_end()..line.source().end];
     let ending_only = changed && has_line_ending_change(document, side, ix, other_ix);
-    if ending.is_empty() || ending_only {
-        let label = if ending.is_empty() {
+    let missing_newline = ending.is_empty() && !document.is_excerpt();
+    if missing_newline || ending_only {
+        let label = if missing_newline {
             t!("Diff.NoNewline").to_string()
         } else {
             format!("\\ {}", if ending == "\r\n" { "CRLF" } else { "LF" })

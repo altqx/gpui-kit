@@ -275,10 +275,16 @@ pub(super) fn track_link_press(
     });
 }
 
-pub(super) fn link_click(url: &SharedString, up: &MouseUpEvent) -> Option<ClickEvent> {
+pub(super) fn link_click(
+    url: &SharedString,
+    link_bounds: Bounds<Pixels>,
+    up: &MouseUpEvent,
+) -> Option<ClickEvent> {
     PRESSED_LINK
         .take()
-        .filter(|(pressed, down)| pressed == url && down.button == up.button)
+        .filter(|(pressed, down)| {
+            pressed == url && link_bounds.contains(&down.position) && down.button == up.button
+        })
         .map(|(_, down)| {
             ClickEvent::Mouse(MouseClickEvent {
                 down,
@@ -4731,12 +4737,17 @@ mod tests {
             assert_eq!(cx.opened_url(), None, "{source}");
         }
 
+        let source = "[one](https://a.b)\n\n[$x$](https://a.b)";
         let (_, cx) = cx.add_window_view(|_, cx| Root {
-            state: cx.new(|cx| TextViewState::markdown("[$x$](https://a.b)", cx)),
+            state: cx.new(|cx| TextViewState::markdown(source, cx)),
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        let (first, second) = (point(px(10.), px(10.)), point(px(10.), px(50.)));
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(second, MouseButton::Left, Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(second, Modifiers::default());
         assert_eq!(cx.opened_url(), Some("https://a.b".to_string()));
     }
 

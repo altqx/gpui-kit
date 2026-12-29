@@ -386,7 +386,9 @@ impl Element for InlineObject {
                 {
                     return;
                 }
-                let Some(click) = super::text_view::link_click(&link.url, event) else {
+                let Some(click) =
+                    super::text_view::link_click(&link.url, link_hitbox.bounds, event)
+                else {
                     return;
                 };
                 crate::TextSelection::end(window, cx);
