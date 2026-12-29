@@ -26,9 +26,10 @@ pub struct MessageScrollerState {
     /// [`Self::with_alignment`] can hand it to the list it makes.
     entity: gpui::WeakEntity<Self>,
     uniform_item_height: Option<Pixels>,
-    /// The hint still has to reach the list. GPUI's list drops every height
-    /// hint on its first layout, so a hint is applied once it has laid out.
-    uniform_item_height_pending: bool,
+    /// The list width the hint was last handed over at. GPUI's list drops
+    /// every height hint when it lays out at a new width, its first layout
+    /// included, so the hint is applied again after each such layout.
+    hinted_width: Option<Pixels>,
 }
 
 impl MessageScrollerState {
@@ -43,7 +44,7 @@ impl MessageScrollerState {
             list_state: Self::list_state(item_count, ListAlignment::Top, &entity),
             entity,
             uniform_item_height: None,
-            uniform_item_height_pending: false,
+            hinted_width: None,
         }
     }
 
@@ -78,7 +79,7 @@ impl MessageScrollerState {
     /// its spacing.
     pub fn with_uniform_item_height(mut self, height: Pixels) -> Self {
         self.uniform_item_height = Some(height);
-        self.uniform_item_height_pending = true;
+        self.hinted_width = None;
         self
     }
 
@@ -132,7 +133,7 @@ impl MessageScrollerState {
     /// Reset the list to `item_count` rows.
     pub fn reset(&mut self, item_count: usize, cx: &mut Context<Self>) {
         match self.uniform_item_height {
-            Some(height) if !self.uniform_item_height_pending => {
+            Some(height) if self.hinted_width.is_some() => {
                 self.list_state
                     .reset_with_uniform_height(item_count, height);
             }
@@ -276,7 +277,7 @@ impl MessageScrollerState {
     ) -> Option<Pixels> {
         let height = self
             .uniform_item_height
-            .filter(|_| !self.uniform_item_height_pending)?;
+            .filter(|_| self.hinted_width.is_some())?;
         if count <= old_range.len() {
             return None;
         }
@@ -308,22 +309,18 @@ impl MessageScrollerState {
         (above || below).then_some(height)
     }
 
-    /// Hand the uniform height hint to the list once it has laid out.
-    ///
-    /// GPUI's list clears every hint whenever its width changes, and its first
-    /// layout counts as one, so a hint given earlier would be lost.
-    fn apply_pending_uniform_item_height(&mut self, cx: &mut Context<Self>) {
-        if !self.uniform_item_height_pending {
-            return;
-        }
+    /// Hand the uniform height hint to the list once it has laid out at a new
+    /// width.
+    fn apply_uniform_item_height(&mut self, cx: &mut Context<Self>) {
         let Some(height) = self.uniform_item_height else {
             return;
         };
-        if self.list_state.viewport_bounds().size.width <= px(0.) {
+        let width = self.list_state.viewport_bounds().size.width;
+        if width <= px(0.) || self.hinted_width == Some(width) {
             return;
         }
 
-        self.uniform_item_height_pending = false;
+        self.hinted_width = Some(width);
         let _ = self.list_state.clone().with_uniform_item_height(height);
         cx.notify();
     }
@@ -468,19 +465,19 @@ impl Styled for MessageScroller {
 impl RenderOnce for MessageScroller {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let root_id = self.id.clone();
-        let (list_state, scrolled_up, hint_pending) = {
+        let (list_state, scrolled_up, has_height_hint) = {
             let state = self.state.read(cx);
             (
                 state.list_state.clone(),
                 state.is_scrolled_up(),
-                state.uniform_item_height_pending,
+                state.uniform_item_height.is_some(),
             )
         };
-        if hint_pending {
-            // Runs after this frame's layout, which is the list's first one.
+        if has_height_hint {
+            // Runs after this frame's layout, which may have a new width.
             let state = self.state.clone();
             window.defer(cx, move |_, cx| {
-                state.update(cx, |state, cx| state.apply_pending_uniform_item_height(cx));
+                state.update(cx, |state, cx| state.apply_uniform_item_height(cx));
             });
         }
         let show_jump_button = self.jump_button && scrolled_up;
@@ -695,8 +692,9 @@ mod tests {
     }
 
     impl gpui::Render for ScrollerHarness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size(px(400.)).child(
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let width = window.viewport_size().width.min(px(400.));
+            div().w(width).h(px(400.)).child(
                 MessageScroller::new("messages", self.state.clone(), |_, _, _| div().h(px(40.)))
                     .scrollbar(false)
                     .jump_button(false),
@@ -991,7 +989,7 @@ mod tests {
         for _ in 0..2 {
             draw(cx);
         }
-        cx.update(|_, cx| assert!(!state.read(cx).uniform_item_height_pending));
+        cx.update(|_, cx| assert!(state.read(cx).hinted_width.is_some()));
         (state, cx)
     }
 
@@ -1007,6 +1005,27 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> Pixels {
         cx.update(|_, cx| state.read(cx).list_state.max_offset_for_scrollbar().y)
+    }
+
+    #[gpui::test]
+    fn a_new_width_keeps_the_uniform_item_height(cx: &mut gpui::TestAppContext) {
+        const ROWS: usize = 500;
+        let (state, cx) = hinted(ROWS, cx);
+
+        cx.simulate_resize(gpui::size(px(300.), px(400.)));
+        for _ in 0..2 {
+            draw(cx);
+        }
+
+        cx.update(|_, cx| {
+            let width = state.read(cx).list_state.viewport_bounds().size.width;
+            assert_eq!(width, px(300.));
+        });
+        let max = max_offset(&state, cx);
+        assert!(
+            max > px(40. * (ROWS as f32 - 20.)),
+            "every row should count toward the scroll range, got {max:?}"
+        );
     }
 
     /// Rows put in by `prepend`, `append` or `splice` count toward the scroll

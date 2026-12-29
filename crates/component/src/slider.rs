@@ -10,9 +10,9 @@ use gpui_base::{
 
 use gpui::{
     App, Axis, Background, Corners, DefiniteLength, ElementId, Entity, EntityId, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    div, prelude::FluentBuilder as _, px, relative, rems,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 
 /// Offset that centers the 1rem thumb across the 0.375rem bar.
@@ -54,6 +54,7 @@ impl ThumbRing {
         id: EntityId,
         start: bool,
         focused: bool,
+        disabled: bool,
         color: Hsla,
         window: &mut Window,
         cx: &mut App,
@@ -66,7 +67,7 @@ impl ThumbRing {
         );
         let progress = spring(
             (("slider-thumb-ring", id), channel),
-            if focused || interaction.read(cx).is_active() {
+            if focused || (!disabled && interaction.read(cx).is_active()) {
                 1.
             } else {
                 0.
@@ -238,10 +239,13 @@ impl RenderOnce for Slider {
             .read(cx)
             .clone();
         let is_focused = focus_handle.is_focused(window);
-        let start_ring =
-            is_range.then(|| ThumbRing::new(entity_id, true, false, ring_color, window, cx));
+        let disabled = self.disabled;
+        let start_ring = is_range
+            .then(|| ThumbRing::new(entity_id, true, false, disabled, ring_color, window, cx));
         // The keys move the end thumb, so it carries the focus ring.
-        let end_ring = ThumbRing::new(entity_id, false, is_focused, ring_color, window, cx);
+        let end_ring = ThumbRing::new(
+            entity_id, false, is_focused, disabled, ring_color, window, cx,
+        );
 
         let thumb = |position: DefiniteLength, start: bool, ring: ThumbRing| {
             SliderThumb::new(&self.state)
@@ -269,28 +273,30 @@ impl RenderOnce for Slider {
                 .bg(bar_color.opacity(0.5))
                 .size_4()
                 .p(px(1.))
-                // A disabled thumb stands on its value and keeps its look; only
-                // the pointer state that the hover ring and the drag need is
-                // dropped.
-                .when(!self.disabled, |this| {
-                    this.on_hover({
-                        let interaction = ring.interaction.clone();
-                        move |entered, _, cx| {
-                            let entered = *entered;
-                            interaction.update(cx, |interaction, cx| {
-                                if interaction.hovered != entered {
-                                    interaction.hovered = entered;
-                                    cx.notify();
-                                }
-                            });
+                .on_hover({
+                    let interaction = ring.interaction.clone();
+                    move |entered, _, cx| {
+                        let entered = *entered;
+                        interaction.update(cx, |interaction, cx| {
+                            if interaction.hovered != entered {
+                                interaction.hovered = entered;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                // The base thumb stops propagation on mouse down to own
+                // the drag, so the press is read in the capture phase.
+                .when(!disabled, |this| {
+                    let press = ring.press_listener::<MouseDownEvent>(true);
+                    this.capture_any_mouse_down(move |event: &MouseDownEvent, window, cx| {
+                        if event.button == MouseButton::Left {
+                            press(event, window, cx);
                         }
                     })
-                    // The base thumb stops propagation on mouse down to own
-                    // the drag, so the press is read in the capture phase.
-                    .capture_any_mouse_down(ring.press_listener(true))
-                    .capture_any_mouse_up(ring.press_listener(false))
-                    .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
                 })
+                .capture_any_mouse_up(ring.press_listener(false))
+                .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
                 // The ring grows outward from the thumb's edge: inset by
                 // its own width so its inner edge sits flush against it.
                 .child(

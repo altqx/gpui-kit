@@ -504,7 +504,7 @@ fn tab_moves_focus_through_a_table_as_one_stop(cx: &mut TestAppContext) {
         if cell_selectable {
             assert_eq!(selection.0, Some((0, 1)));
         } else {
-            assert_eq!(selection.1, Some(1));
+            assert_eq!(selection.1, Some(0));
         }
         press_and_expect("tab", "after", cx);
         press_and_expect("shift-tab", "table", cx);
@@ -909,6 +909,16 @@ fn table_forgets_a_right_clicked_cell_on_the_next_click(cx: &mut TestAppContext)
             table.read(cx).right_clicked_cell(),
             None,
             "a click outside the table must clear the right-click outline"
+        );
+
+        right_click_row(window, 1, cx);
+        assert_eq!(table.read(cx).right_clicked_cell(), Some((1, 0)));
+        let header = window.find("table").bounds().origin + point(px(100.), px(5.));
+        right_click_at(window, header, cx);
+        assert_eq!(
+            table.read(cx).right_clicked_cell(),
+            None,
+            "a right click on the header must clear the right-click outline"
         );
     })
     .unwrap();

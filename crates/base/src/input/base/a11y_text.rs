@@ -14,9 +14,11 @@
 //! editor gets one run per line (a line keeps its line break), without character positions:
 //! its layout covers only the visible, possibly wrapped, lines.
 use super::{InputBaseState, kind::InputModeKind};
-use crate::input::{Rope, RopeExt as _};
-use gpui::{Bounds, Pixels, Window, accesskit};
+use crate::input::{Rope, RopeExt as _, display_map::InputLine};
+use gpui::{Bounds, Pixels, Point, Window, accesskit, point};
+use std::ops::Range;
 use sum_tree::Bias;
+use unicode_bidi::Level;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Multi-line editors above this many UTF-8 bytes expose only an excerpt around
@@ -64,15 +66,44 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
         // The previous frame's layout describes this text only while its one line has
         // exactly this text's length.
-        let has_layout = !self.is_multi_line()
-            && self.last_layout.as_ref().is_some_and(|layout| {
-                layout.lines.len() == 1
-                    && layout.visible_line_byte_offsets.first() == Some(&0)
-                    && layout.lines[0].len() == text.len()
-            });
+        let layout = self.last_layout.as_ref().filter(|layout| {
+            !self.is_multi_line()
+                && layout.lines.len() == 1
+                && layout.visible_line_byte_offsets.first() == Some(&0)
+                && layout.lines[0].len() == text.len()
+        });
+        let bounds_of = layout.and_then(|layout| {
+            let line = &layout.lines[0];
+            let origin = self.last_bounds?.origin
+                + point(
+                    layout.text_origin_x + line.row_x(0, layout.content_width),
+                    layout.visible_top + layout.spacers(0).0,
+                );
+            Some(character_bounds(
+                line.wrapped_lines.first()?,
+                origin,
+                layout.line_height,
+            ))
+        });
         A11yTextRuns::capture(text, Some(selection), scale, |bytes| {
-            has_layout.then(|| self.range_to_bounds(&bytes)).flatten()
+            bounds_of.as_ref().map(|bounds_of| bounds_of(bytes))
         })
+    }
+}
+
+fn character_bounds(
+    line: &InputLine,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+) -> impl Fn(Range<usize>) -> (Bounds<Pixels>, Level) + use<> {
+    let geometry = line.character_geometry();
+    move |bytes| {
+        let (x, level) = geometry.span(bytes);
+        let bounds = Bounds::from_corners(
+            origin + point(x.start, Pixels::ZERO),
+            origin + point(x.end, line_height),
+        );
+        (bounds, level)
     }
 }
 
@@ -100,12 +131,14 @@ struct Run {
     text: String,
     character_lengths: Vec<u8>,
     word_starts: Vec<u8>,
-    /// Each character's left edge and advance, in physical pixels, relative to `bounds.x0`.
+    direction: accesskit::TextDirection,
+    /// Each character's leading edge and advance, in physical pixels, from the edge of `bounds`
+    /// that `direction` starts at.
     geometry: Option<(Vec<f32>, Vec<f32>)>,
     bounds: Option<accesskit::Rect>,
     /// The index of this run's first character in the whole text.
     start: usize,
-    /// Whether the next run continues this run's line (a line longer than one run).
+    /// Whether the next run continues this run's line.
     continues: bool,
 }
 
@@ -121,17 +154,17 @@ pub(crate) struct A11yTextRuns {
 pub(crate) struct Grapheme<'a> {
     pub(crate) text: &'a str,
     pub(crate) is_word_start: bool,
-    pub(crate) bounds: Option<Bounds<Pixels>>,
+    pub(crate) bounds: Option<(Bounds<Pixels>, Level)>,
 }
 
 impl A11yTextRuns {
     /// `selection` is the active selection as byte offsets (anchor, focus), or None; `bounds_of`
-    /// gives a byte range's laid-out bounds in window coordinates, or None.
+    /// gives a byte range's laid-out bounds in window coordinates and its bidi level, or None.
     pub(crate) fn capture(
         text: &str,
         selection: Option<(usize, usize)>,
         scale: f32,
-        bounds_of: impl Fn(std::ops::Range<usize>) -> Option<Bounds<Pixels>>,
+        bounds_of: impl Fn(Range<usize>) -> Option<(Bounds<Pixels>, Level)>,
     ) -> Option<Self> {
         // Stream the text one line at a time: only the current line's graphemes are held, so
         // a large document costs its runs, not a record per grapheme of the whole text.
@@ -144,13 +177,19 @@ impl A11yTextRuns {
                 return;
             }
             let has_geometry = line.iter().all(|g| g.bounds.is_some());
-            let count = line.len().div_ceil(RUN_CHARACTERS);
-            for (index, chunk) in line.chunks(RUN_CHARACTERS).enumerate() {
+            let level = |g: &Grapheme<'_>| g.bounds.map(|(_, level)| level);
+            for chunk in line
+                .chunk_by(|a, b| level(a) == level(b))
+                .flat_map(|stretch| stretch.chunks(RUN_CHARACTERS))
+            {
                 let mut run = Run::new(chunk, has_geometry, scale);
                 run.start = *start;
-                run.continues = index + 1 < count;
+                run.continues = true;
                 *start += chunk.len();
                 runs.push(run);
+            }
+            if let Some(last) = runs.last_mut() {
+                last.continues = false;
             }
             line.clear();
         };
@@ -216,7 +255,7 @@ impl A11yTextRuns {
         for (index, run) in self.runs.iter().enumerate() {
             let id = ids[index];
             let mut node = accesskit::Node::new(accesskit::Role::TextRun);
-            node.set_text_direction(accesskit::TextDirection::LeftToRight);
+            node.set_text_direction(run.direction);
             if run.continues {
                 node.set_next_on_line(ids[index + 1]);
             }
@@ -252,13 +291,28 @@ impl Run {
             .filter(|(_, g)| g.is_word_start)
             .map(|(index, _)| index as u8)
             .collect();
-        let bounds: Option<Vec<Bounds<Pixels>>> =
-            has_geometry.then(|| chunk.iter().filter_map(|g| g.bounds).collect());
+        let is_rtl = chunk
+            .first()
+            .and_then(|g| g.bounds)
+            .is_some_and(|(_, level)| level.is_rtl());
+        let bounds: Option<Vec<Bounds<Pixels>>> = has_geometry.then(|| {
+            chunk
+                .iter()
+                .filter_map(|g| g.bounds)
+                .map(|(bounds, _)| bounds)
+                .collect()
+        });
         let run_bounds = bounds.as_ref().and_then(|all| union(all, scale));
         let geometry = bounds.zip(run_bounds).map(|(all, run)| {
             let positions = all
                 .iter()
-                .map(|b| f32::from(b.origin.x) * scale - run.x0 as f32)
+                .map(|b| {
+                    if is_rtl {
+                        run.x1 as f32 - f32::from(b.right()) * scale
+                    } else {
+                        f32::from(b.origin.x) * scale - run.x0 as f32
+                    }
+                })
                 .collect();
             let widths = all
                 .iter()
@@ -270,6 +324,11 @@ impl Run {
             text,
             character_lengths,
             word_starts,
+            direction: if is_rtl {
+                accesskit::TextDirection::RightToLeft
+            } else {
+                accesskit::TextDirection::LeftToRight
+            },
             geometry,
             bounds: run_bounds,
             start: 0,
@@ -334,6 +393,8 @@ fn union(all: &[Bounds<Pixels>], scale: f32) -> Option<accesskit::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedLine, ShapedRun, px};
+    use std::sync::Arc;
 
     fn capture(text: &str, selection: (usize, usize)) -> A11yTextRuns {
         A11yTextRuns::capture(text, Some(selection), 1.0, |_| None).unwrap()
@@ -363,6 +424,55 @@ mod tests {
         assert_eq!(texts(&runs), ["abc"]);
         assert_eq!(at(&runs, focus(&runs)), (0, 1));
         assert_eq!(at(&runs, 3), (0, 3));
+    }
+
+    #[test]
+    fn right_to_left_characters_are_placed_from_the_right() {
+        let text = "ab אב cd";
+        let mut line = ShapedLine::default();
+        *line = Arc::new(LineLayout {
+            font_size: px(16.),
+            width: px(80.),
+            ascent: px(12.),
+            descent: px(4.),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: [0, 1, 2, 5, 3, 7, 8, 9]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(column, index)| ShapedGlyph {
+                        id: GlyphId(0),
+                        position: point(px(10. * column as f32), px(0.)),
+                        index,
+                        is_emoji: false,
+                    })
+                    .collect(),
+            }],
+            len: text.len(),
+        });
+        line.text = text.into();
+        let bounds_of = character_bounds(&line.into(), point(px(100.), px(0.)), px(20.));
+        let runs = A11yTextRuns::capture(text, None, 2.0, |bytes| Some(bounds_of(bytes))).unwrap();
+
+        let (ltr, rtl) = (
+            accesskit::TextDirection::LeftToRight,
+            accesskit::TextDirection::RightToLeft,
+        );
+        let expected = [
+            ("ab ", ltr, 200., 260., vec![0., 20., 40.], true),
+            ("אב", rtl, 260., 300., vec![0., 20.], true),
+            (" cd", ltr, 300., 360., vec![0., 20., 40.], false),
+        ];
+        assert_eq!(runs.runs.len(), expected.len());
+        for (run, (text, direction, x0, x1, positions, continues)) in runs.runs.iter().zip(expected)
+        {
+            assert_eq!(run.text, text);
+            assert_eq!(run.direction, direction);
+            assert_eq!(run.bounds.map(|b| (b.x0, b.x1)), Some((x0, x1)));
+            let widths = vec![20.; positions.len()];
+            assert_eq!(run.geometry, Some((positions, widths)));
+            assert_eq!(run.continues, continues);
+        }
     }
 
     #[test]

@@ -52,11 +52,12 @@ impl QuestionnaireChoiceControl {
             move |event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
                 if selected
                     && !window.default_prevented()
-                    && !event.is_held
                     && event.keystroke.key == "enter"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
-                    && confirm_state.update(cx, |state, cx| state.confirm_current(window, cx))
                 {
+                    if !event.is_held {
+                        confirm_state.update(cx, |state, cx| state.confirm_current(window, cx));
+                    }
                     window.prevent_default();
                 }
             };
@@ -79,7 +80,8 @@ impl QuestionnaireChoiceControl {
                         this.aria_description(description)
                     })
                     .when_some(position, |this, (position, total)| {
-                        this.aria_position_in_set(position).aria_size_of_set(total)
+                        this.aria_position_in_set(position.saturating_sub(1))
+                            .aria_size_of_set(total)
                     })
                     .when_some(focus_handle, |this, focus_handle| {
                         this.track_focus(&focus_handle)

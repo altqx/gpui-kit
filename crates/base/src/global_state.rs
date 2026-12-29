@@ -7,7 +7,7 @@ use std::{
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use gpui::{App, Bounds, Entity, Global, OwnedMenu, Pixels, Point};
+use gpui::{App, Bounds, ElementId, Entity, Global, OwnedMenu, Pixels, Point, Window, WindowId};
 
 use crate::text::TextViewState;
 
@@ -15,13 +15,46 @@ use crate::text::TextViewState;
 ///
 /// Handed out by [`GlobalState::register_deferred_popover`]; drop it to close
 /// the context again. The registry only ever weighs the token's liveness and
-/// its place among the others, so there is nothing inside to read.
-pub struct DeferredPopover(Rc<()>);
+/// its place among the others, plus where [`DeferredPopover::track`] last saw
+/// the popup.
+pub struct DeferredPopover(Rc<PopoverSlot>);
+
+type PopoverSlot = RefCell<Option<PopoverLocation>>;
+
+struct PopoverLocation {
+    window: WindowId,
+    path: Rc<[ElementId]>,
+}
+
+impl DeferredPopover {
+    /// Records the element being drawn in `window` as the popup's place. Call
+    /// it while drawing the popup or the element that owns it, so that a
+    /// popover can tell a popup opened inside it from an unrelated one. An
+    /// untracked popup counts as opened inside every popover that was open
+    /// before it.
+    pub fn track(&self, window: &mut Window) {
+        let path =
+            window.with_global_id("popup".into(), |path, _| Rc::from(&path[..path.len() - 1]));
+        *self.0.borrow_mut() = Some(PopoverLocation {
+            window: window.window_handle().window_id(),
+            path,
+        });
+    }
+
+    fn may_contain(&self, other: &PopoverSlot) -> bool {
+        match (&*self.0.borrow(), &*other.borrow()) {
+            (Some(this), Some(other)) => {
+                this.window == other.window && other.path.starts_with(&this.path)
+            }
+            _ => true,
+        }
+    }
+}
 
 /// Application-wide state shared by Base behaviors.
 pub struct GlobalState {
     app_menus: Vec<OwnedMenu>,
-    deferred_popovers: Vec<Weak<()>>,
+    deferred_popovers: Vec<Weak<PopoverSlot>>,
     suppress_text_selection: bool,
     /// The text views being prepainted or painted, innermost last. Kept
     /// apart from what views read of this global: pushing and popping as
@@ -149,8 +182,8 @@ impl GlobalState {
             .any(|popover| popover.strong_count() > 0)
     }
 
-    /// Whether a deferred popup that opened after `popover` is still open,
-    /// which is how a popup opened from inside another one appears here.
+    /// Whether a deferred popup that opened after `popover`, from inside it, is
+    /// still open.
     pub(crate) fn has_deferred_popover_after(popover: &DeferredPopover, cx: &App) -> bool {
         let token = Rc::downgrade(&popover.0);
         Self::global(cx)
@@ -158,7 +191,8 @@ impl GlobalState {
             .iter()
             .skip_while(|other| !other.ptr_eq(&token))
             .skip(1)
-            .any(|other| other.strong_count() > 0)
+            .filter_map(Weak::upgrade)
+            .any(|other| popover.may_contain(&other))
     }
 
     /// Registers an open deferred popup, which stays registered for as long as
@@ -173,7 +207,7 @@ impl GlobalState {
     /// steps aside for open popups (the native context menu of a text input,
     /// say) would stay disabled for the rest of the session.
     pub fn register_deferred_popover(cx: &mut App) -> DeferredPopover {
-        let token = Rc::new(());
+        let token = Rc::new(PopoverSlot::default());
         let state = Self::global_mut(cx);
         state
             .deferred_popovers

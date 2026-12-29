@@ -175,6 +175,8 @@ impl RenderOnce for DropdownButton {
         let is_ghost = variant.is_ghost();
         let menu_open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
         let is_menu_open = *menu_open.read(cx);
+        let has_button = self.button.is_some();
+        let has_menu = self.menu.is_some();
 
         div()
             .id(self.id)
@@ -188,9 +190,9 @@ impl RenderOnce for DropdownButton {
                     button
                         .border_corners(Corners {
                             top_left: true,
-                            top_right: false,
+                            top_right: !has_menu,
                             bottom_left: true,
-                            bottom_right: false,
+                            bottom_right: !has_menu,
                         })
                         .border_edges(Edges::all(true))
                         .selected(selected)
@@ -213,13 +215,13 @@ impl RenderOnce for DropdownButton {
                                 .unwrap_or_else(|| t!("DropdownButton.more_options").into()),
                         )
                         .border_corners(Corners {
-                            top_left: false,
+                            top_left: !has_button,
                             top_right: true,
-                            bottom_left: false,
+                            bottom_left: !has_button,
                             bottom_right: true,
                         })
                         .border_edges(Edges {
-                            left: false,
+                            left: !has_button,
                             top: true,
                             right: true,
                             bottom: true,

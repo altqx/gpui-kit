@@ -445,9 +445,23 @@ impl DatePickerState {
     fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !open {
             self.focus_back_if_need(window, cx);
+            self.reset_calendar(window, cx);
         }
         self.open = open;
         cx.notify();
+    }
+
+    fn reset_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let date = self.date;
+        self.calendar.update(cx, |calendar, cx| {
+            if calendar.date() == date {
+                return;
+            }
+            let matcher = self.disabled_matcher.clone();
+            calendar.set_disabled_matcher_shared(None);
+            calendar.set_date(date, window, cx);
+            calendar.set_disabled_matcher_shared(matcher);
+        });
     }
 
     fn on_escape(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -686,6 +700,9 @@ impl RenderOnce for DatePicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.state.update(cx, |state, cx| {
             state.sync_children(window, cx);
+            if self.disabled && state.open {
+                state.set_open(false, window, cx);
+            }
         });
         // This for keep focus border style, when click on the popup.
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
@@ -935,6 +952,62 @@ mod tests {
         assert!(!is_open(cx), "a press outside");
     }
 
+    #[gpui::test]
+    fn enter_selects_the_day_reached_with_the_arrow_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::new(window, cx)),
+        });
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_date(civil::date(2025, 3, 4), window, cx);
+                state.set_open(true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            let calendar = state.read(cx).calendar.read(cx).focus_handle.clone();
+            calendar.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("right enter");
+
+        assert_eq!(
+            cx.update(|_, cx| state.read(cx).date()),
+            Date::Single(Some(civil::date(2025, 3, 5)))
+        );
+    }
+
+    #[gpui::test]
+    fn dismissing_the_popup_discards_a_half_picked_range(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            state: cx.new(|cx| DatePickerState::range(window, cx)),
+        });
+        let state = cx.update(|_, cx| view.read(cx).state.clone());
+        let range = Date::Range(Some(civil::date(2025, 3, 1)), Some(civil::date(2025, 3, 5)));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_date(range, window, cx);
+                state.set_open(true, window, cx);
+                state.focus_handle.focus(window, cx);
+                state.calendar.update(cx, |calendar, cx| {
+                    calendar.activate_date(civil::date(2025, 3, 10), cx);
+                });
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("escape");
+
+        cx.update(|_, cx| {
+            let state = state.read(cx);
+            assert!(!state.open);
+            assert_eq!(state.date(), range);
+            assert_eq!(state.calendar.read(cx).date(), range);
+        });
+    }
+
     /// Shown beyond the window, the calendar closes on a press the window
     /// cannot see: on its title bar, on another app, on the desktop.
     #[cfg(feature = "gpui-fast")]
@@ -1057,5 +1130,17 @@ mod tests {
         cx.simulate_keystrokes("delete");
         draw(cx);
         assert_eq!(cx.update(|_, cx| state.read(cx).date()), Date::Single(None));
+
+        cx.simulate_click(field, Default::default());
+        draw(cx);
+        assert!(cx.update(|_, cx| state.read(cx).open));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.disabled = true;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(!cx.update(|_, cx| state.read(cx).open));
     }
 }

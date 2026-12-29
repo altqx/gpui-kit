@@ -137,8 +137,8 @@ impl Deref for DiagnosticEntry {
 #[derive(Debug, Default, Clone)]
 pub struct DiagnosticSummary {
     count: usize,
-    start: usize,
-    end: usize,
+    last_start: usize,
+    max_end: usize,
 }
 
 impl sum_tree::Item for DiagnosticEntry {
@@ -146,8 +146,8 @@ impl sum_tree::Item for DiagnosticEntry {
     fn summary(&self, _cx: &()) -> Self::Summary {
         DiagnosticSummary {
             count: 1,
-            start: self.range.start,
-            end: self.range.end,
+            last_start: self.range.start,
+            max_end: self.range.end,
         }
     }
 }
@@ -157,28 +157,22 @@ impl sum_tree::Summary for DiagnosticSummary {
     fn zero(_: Self::Context<'_>) -> Self {
         DiagnosticSummary {
             count: 0,
-            start: usize::MIN,
-            end: usize::MIN,
+            last_start: usize::MIN,
+            max_end: usize::MIN,
         }
     }
 
     fn add_summary(&mut self, other: &Self, _: Self::Context<'_>) {
-        self.start = other.start;
-        self.end = other.end;
+        self.last_start = other.last_start;
+        self.max_end = self.max_end.max(other.max_end);
         self.count += other.count;
     }
 }
 
-/// For seeking by byte range.
+/// For seeking by start offset.
 impl SeekTarget<'_, DiagnosticSummary, DiagnosticSummary> for usize {
     fn cmp(&self, other: &DiagnosticSummary, _: &()) -> Ordering {
-        if *self < other.start {
-            Ordering::Less
-        } else if *self > other.end {
-            Ordering::Greater
-        } else {
-            Ordering::Equal
-        }
+        Ord::cmp(self, &other.last_start)
     }
 }
 
@@ -206,13 +200,18 @@ impl DiagnosticSet {
         let start = self.text.position_to_offset(&diagnostic.range.start);
         let end = self.text.position_to_offset(&diagnostic.range.end);
 
-        self.diagnostics.push(
+        let mut cursor = self.diagnostics.cursor::<DiagnosticSummary>(&());
+        let mut diagnostics = cursor.slice(&start, Bias::Right);
+        diagnostics.push(
             DiagnosticEntry {
                 range: start..end,
                 diagnostic,
             },
             &(),
         );
+        diagnostics.append(cursor.suffix(), &());
+        drop(cursor);
+        self.diagnostics = diagnostics;
     }
 
     pub fn extend<D, I>(&mut self, diagnostics: D)
@@ -238,17 +237,9 @@ impl DiagnosticSet {
     }
 
     pub fn range(&self, range: Range<usize>) -> impl Iterator<Item = &DiagnosticEntry> {
-        let mut cursor = self.diagnostics.cursor::<DiagnosticSummary>(&());
-        cursor.seek(&range.start, Bias::Left);
-        std::iter::from_fn(move || {
-            if let Some(entry) = cursor.item() {
-                if entry.range.start < range.end {
-                    cursor.next();
-                    return Some(entry);
-                }
-            }
-            None
-        })
+        self.diagnostics
+            .filter::<_, ()>(&(), move |summary| summary.max_end >= range.start)
+            .take_while(move |entry| entry.range.start < range.end)
     }
 
     pub fn for_offset(&self, offset: usize) -> Option<&DiagnosticEntry> {
@@ -312,8 +303,42 @@ mod tests {
                 .with_severity(DiagnosticSeverity::Info),
         );
         assert_eq!(diagnostics.len(), 3);
+        for (offset, message) in [(10, "Spelling mistake"), (26, "Info message")] {
+            let item = diagnostics.for_offset(offset).unwrap();
+            assert_eq!(item.message.as_str(), message);
+        }
 
         diagnostics.clear();
         assert_eq!(diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn finds_diagnostics_pushed_in_any_order_and_around_nested_ones() {
+        use ropey::Rope;
+
+        use super::{Diagnostic, DiagnosticSet};
+
+        let text = Rope::from(" ".repeat(400));
+        let mut diagnostics = DiagnosticSet::new(&text);
+        for start in (10..310).step_by(10).rev() {
+            diagnostics.push(Diagnostic::new(
+                Position::new(0, start)..Position::new(0, start + 2),
+                "nested",
+            ));
+        }
+        diagnostics.push(Diagnostic::new(
+            Position::new(0, 0)..Position::new(0, 390),
+            "outer",
+        ));
+
+        let starts = |range| {
+            diagnostics
+                .range(range)
+                .map(|entry| entry.range.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(155..171), [0, 160, 170]);
+        assert_eq!(starts(350..351), [0]);
+        assert!(starts(395..396).is_empty());
     }
 }

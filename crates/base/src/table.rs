@@ -207,7 +207,7 @@ impl RenderOnce for TableRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         self.base
             .role(Role::Row)
-            .aria_row_index(self.row_index)
+            .aria_row_index(self.row_index.saturating_sub(1))
             .children(self.children)
             .refine_style(&self.style)
     }
@@ -265,7 +265,7 @@ macro_rules! table_cell {
             fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
                 self.base
                     .role($role)
-                    .aria_column_index(self.column_index)
+                    .aria_column_index(self.column_index.saturating_sub(1))
                     .children(self.children)
                     .refine_style(&self.style)
             }
@@ -352,7 +352,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn row_and_cells_project_accessibility_indices(cx: &mut TestAppContext) {
+    fn one_based_rows_and_columns_project_zero_based_indices(cx: &mut TestAppContext) {
         let window = cx.add_empty_window();
         window.update(|window, cx| {
             let mut row = accesskit::Node::new(Role::Row);
@@ -360,21 +360,21 @@ mod tests {
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut row);
-            assert_eq!(row.row_index(), Some(3));
+            assert_eq!(row.row_index(), Some(2));
 
             let mut head = accesskit::Node::new(Role::GenericContainer);
             TableHead::new("head", 2)
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut head);
-            assert_eq!(head.column_index(), Some(2));
+            assert_eq!(head.column_index(), Some(1));
 
             let mut cell = accesskit::Node::new(Role::Cell);
             TableCell::new("cell", 4)
                 .render(window, cx)
                 .into_element()
                 .write_a11y_info(&mut cell);
-            assert_eq!(cell.column_index(), Some(4));
+            assert_eq!(cell.column_index(), Some(3));
         });
     }
 

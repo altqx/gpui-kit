@@ -171,7 +171,13 @@ impl ShowcaseDockSkin {
 impl DockAreaRenderer for ShowcaseDockSkin {
     fn frame(&self, _: &mut Window, _: &mut App) -> Stateful<Div> {
         let dragging = self.resizing.clone();
-        let finished = self.resizing.clone();
+        let resizing = self.resizing.clone();
+        let finish = move |_: &MouseUpEvent, window: &mut Window, cx: &mut App| {
+            let dock = resizing.borrow_mut().take();
+            if let Some(dock) = dock {
+                dock.end_resize(window, cx);
+            }
+        };
 
         div()
             .id("showcase-dock")
@@ -189,9 +195,8 @@ impl DockAreaRenderer for ShowcaseDockSkin {
                 };
                 dock.resize_to(event.position, window, cx);
             })
-            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
-                finished.borrow_mut().take();
-            })
+            .on_mouse_up(MouseButton::Left, finish.clone())
+            .on_mouse_up_out(MouseButton::Left, finish)
     }
 
     fn center_frame(&self, _: &mut Window, _: &mut App) -> Stateful<Div> {

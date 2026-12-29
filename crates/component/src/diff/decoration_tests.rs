@@ -22,7 +22,7 @@ fn decorations_cover_their_range_and_the_last_supplied_wins() {
     let red = gpui::red();
     let blue = gpui::blue();
     let decorations = Decorations::new([
-        DiffDecoration::new(DiffLineRange::new("file.txt", DiffSide::Modified, 2, 4))
+        DiffDecoration::new(DiffLineRange::new("file.txt", DiffSide::Modified, 4, 2))
             .with_background(red),
         DiffDecoration::new(DiffLineRange::new("file.txt", DiffSide::Modified, 4, 4))
             .with_background(blue),

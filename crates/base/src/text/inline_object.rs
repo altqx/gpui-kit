@@ -368,32 +368,29 @@ impl Element for InlineObject {
             let color = view.as_ref().unwrap().read(cx).text_view_style.selection();
             window.paint_quad(gpui::fill(bounds, color));
         }
-        if let Some(link) = self.link.clone() {
+        let shown = window.content_mask().bounds;
+        if let Some(link) = self.link.clone().filter(|_| bounds.intersects(&shown)) {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
             let link_hitbox = hitbox.clone();
             let link_view = view.clone();
             let handler = self.link_click_handler.clone();
+            let url = link.url.clone();
+            super::text_view::track_link_press(hitbox.clone(), move |_| Some(url.clone()), window);
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                 if !phase.bubble()
                     || !link_hitbox.is_hovered(window)
+                    || !shown.contains(&event.position)
                     || link_view
                         .as_ref()
                         .is_some_and(|view| view.read(cx).has_selection(cx))
                 {
                     return;
                 }
+                let Some(click) = super::text_view::link_click(&link.url, event) else {
+                    return;
+                };
                 crate::TextSelection::end(window, cx);
                 cx.stop_propagation();
-                let click = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
-                    down: MouseDownEvent {
-                        button: event.button,
-                        position: event.position,
-                        modifiers: event.modifiers,
-                        click_count: event.click_count,
-                        first_mouse: false,
-                    },
-                    up: event.clone(),
-                });
                 super::text_view::handle_link_click(&handler, link.url.clone(), click, window, cx);
             });
         }

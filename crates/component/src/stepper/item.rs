@@ -3,7 +3,9 @@ use gpui::{
     Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
     div, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
+use gpui_base::{
+    A11yDisabledExt as _, LayoutDirection, LogicalStyledExt as _, TestSupportExt as _,
+};
 
 use crate::{
     ActiveTheme as _, AxisExt, Icon, Sizable, Size, StyledExt as _,
@@ -133,7 +135,7 @@ impl RenderOnce for StepperItem {
             .id(("stepper-item", self.step))
             .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(self.step + 1)
+            .aria_position_in_set(self.step)
             .when(self.total_items > 0, |this| {
                 this.aria_size_of_set(self.total_items)
             })
@@ -145,6 +147,10 @@ impl RenderOnce for StepperItem {
             .when(!self.is_last, |this| this.flex_1())
             .when(self.text_center, |this| this.flex_1().justify_center())
             .items_start()
+            .when(
+                self.layout.is_vertical() && LayoutDirection::global(cx).is_rtl(),
+                |this| this.items_end(),
+            )
             .refine_style(&self.style)
             .child(
                 StepperTrigger::new()
@@ -343,7 +349,7 @@ mod tests {
         let nodes = nodes.borrow();
         let (_, node) = &nodes[0];
         assert_eq!(node.role(), Role::ListItem);
-        assert_eq!(node.position_in_set(), Some(2));
+        assert_eq!(node.position_in_set(), Some(1));
         assert_eq!(node.size_of_set(), Some(3));
     }
 }

@@ -132,44 +132,90 @@ impl RenderOnce for Clipboard {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
-            .when(!copied, |this| {
-                this.on_click({
+            .on_click({
+                let state = state;
+                let on_copied = self.on_copied.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    if copied {
+                        return;
+                    }
+                    let value = value_fn
+                        .as_ref()
+                        .map(|f| f(window, cx))
+                        .unwrap_or_else(|| value.clone());
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
+                    state.update(cx, |state, cx| {
+                        state.copied = true;
+                        cx.notify();
+                    });
+
                     let state = state.clone();
-                    let on_copied = self.on_copied.clone();
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        let value = value_fn
-                            .as_ref()
-                            .map(|f| f(window, cx))
-                            .unwrap_or_else(|| value.clone());
-                        cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-                        state.update(cx, |state, cx| {
-                            state.copied = true;
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        _ = state.update(cx, |state, cx| {
+                            state.copied = false;
                             cx.notify();
                         });
+                    })
+                    .detach();
 
-                        let state = state.clone();
-                        cx.spawn(async move |cx| {
-                            cx.background_executor().timer(Duration::from_secs(2)).await;
-                            _ = state.update(cx, |state, cx| {
-                                state.copied = false;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-
-                        if let Some(on_copied) = &on_copied {
-                            on_copied(value, window, cx);
-                        }
+                    if let Some(on_copied) = &on_copied {
+                        on_copied(value, window, cx);
                     }
-                })
+                }
             })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui::{
+        Context, InteractiveElement as _, ParentElement as _, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, div, point, px,
+    };
+
     use super::*;
+
+    struct ClickableRow {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for ClickableRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .id("row")
+                .w(px(300.))
+                .h(px(40.))
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                .child(Clipboard::new("copy").value("copied text"))
+        }
+    }
+
+    #[gpui::test]
+    fn repeated_clicks_never_reach_the_row_behind_the_button(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| ClickableRow { clicks }
+        });
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_click(point(px(6.), px(6.)), Default::default());
+        }
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("copied text".into())
+        );
+        assert_eq!(clicks.get(), 0);
+
+        cx.simulate_click(point(px(200.), px(6.)), Default::default());
+        assert_eq!(clicks.get(), 1);
+    }
 
     #[test]
     fn test_clipboard_builder() {
@@ -191,8 +237,6 @@ mod tests {
     /// announces, so the key has to exist in every shipped locale.
     #[test]
     fn the_default_accessible_name_exists_in_every_locale() {
-        use rust_i18n::Backend as _;
-
         let backend = crate::_rust_i18n_backend();
         let locales = backend.available_locales();
         assert!(

@@ -336,6 +336,8 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    fn clear_hover_definition(_state: &mut InputBaseState<Self>) {}
+
     /// Offers freshly typed text to the completion engine.
     fn on_text_typed(
         _state: &mut InputBaseState<Self>,

@@ -957,6 +957,31 @@ fn accepted_completion_is_one_undo_separate_from_the_typed_prefix(cx: &mut TestA
     assert_eq!(fixture.provider.requests.borrow().len(), 1);
 }
 
+#[gpui_kit::test]
+fn accepted_insert_text_replaces_the_typed_word(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let item = CompletionItem {
+        label: "println".into(),
+        insert_text: Some("println!".into()),
+        ..Default::default()
+    };
+    for (value, typed, expected) in [
+        ("pri", 0..3, "println!"),
+        ("io.pri", 2..6, "io.println!"),
+        ("io.", 2..3, "io.println!"),
+    ] {
+        fixture.set_value(value, cx);
+        cx.update_window(fixture.handle.into(), |_, window, cx| {
+            fixture.state.update(cx, |state, cx| {
+                state.insert_completion(&item, typed, window, cx);
+            });
+        })
+        .unwrap();
+        fixture.settle(cx);
+        fixture.assert_editor(expected, cx);
+    }
+}
+
 // Each response is released explicitly. run_until_parked drains runnable work
 // without advancing timers or waiting for a response that the test still owns.
 #[gpui_kit::test]
@@ -1426,6 +1451,20 @@ fn requesting_code_actions_again_replaces_the_open_menu(cx: &mut TestAppContext)
     fixture.press(CODE_ACTIONS, cx);
     fixture.press("enter", cx);
     assert_eq!(*provider.performed.borrow(), vec!["3..5".to_string()]);
+}
+
+#[gpui_kit::test]
+fn code_actions_replace_an_open_completion_menu(cx: &mut TestAppContext) {
+    let provider = Actions::new("Action", false);
+    let fixture = Fixture::new(cx);
+    fixture.state.update(cx, |state, _| {
+        state.lsp_mut().code_action_providers = vec![provider.clone()];
+    });
+    fixture.input("p", cx);
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("enter", cx);
+    assert_eq!(*provider.performed.borrow(), vec![("Action".into(), true)]);
+    fixture.assert_editor("p", cx);
 }
 
 #[gpui_kit::test]
@@ -2055,4 +2094,60 @@ fn secondary_click_follows_definition_when_modifier_is_pressed_after_the_pointer
     cx.update(|cx| {
         assert_eq!(fixture.state.read(cx).selected_value(), "target");
     });
+}
+
+#[gpui_kit::test]
+fn editing_and_releasing_the_modifier_drop_the_hovered_definition(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, Modifiers, ModifiersChangedEvent, MouseMoveEvent};
+
+    let hold = |modifiers: Modifiers, fixture: &Fixture, cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                ModifiersChangedEvent {
+                    modifiers,
+                    capslock: window.capslock(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        fixture.settle(cx);
+    };
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+
+    for edits in [false, true] {
+        let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
+        let at = cx.update(|cx| {
+            fixture
+                .state
+                .read(cx)
+                .range_to_bounds(&(2..3))
+                .expect("source is laid out")
+                .center()
+        });
+        cx.update_window(fixture.handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: at,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        fixture.settle(cx);
+        hold(secondary, &fixture, cx);
+        assert_eq!(provider.requests.borrow().len(), 1);
+
+        if edits {
+            fixture.set_value("target source", cx);
+        } else {
+            hold(Modifiers::default(), &fixture, cx);
+        }
+        hold(secondary, &fixture, cx);
+        assert_eq!(provider.requests.borrow().len(), 2, "edits: {edits}");
+    }
 }

@@ -1,10 +1,12 @@
 use gpui::{App, Entity, KeyDownEvent, Window};
 
 use super::QuestionnaireState;
+use crate::LayoutDirection;
 
 /// Routes a key press to the questionnaire's behavior and reports whether it
 /// was consumed. The skin installs it on the root; the contract — arrows move
-/// between answers and items, Enter confirms a filled answer, a bare letter or
+/// between answers and items, left and right mirrored in a right-to-left
+/// layout, Enter confirms a filled answer, a bare letter or
 /// digit activates a shortcut — lives here so a different skin keeps it.
 pub fn handle_key_down(
     state: &Entity<QuestionnaireState>,
@@ -21,7 +23,12 @@ pub fn handle_key_down(
     }
 
     let modifiers = event.keystroke.modifiers;
-    let key = event.keystroke.key.as_str();
+    let rtl = LayoutDirection::global(cx).is_rtl();
+    let key = match event.keystroke.key.as_str() {
+        "left" if rtl => "right",
+        "right" if rtl => "left",
+        key => key,
+    };
     let input_focused = state.read(cx).is_current_input_focused(window);
     let input_has_text = input_focused && state.read(cx).current_input_has_text(cx);
     let single_radio_focused = {
@@ -77,7 +84,8 @@ pub fn handle_key_down(
             }
             "right" => false,
             "enter" if focused_answer_is_filled(state, window, cx) => {
-                state.update(cx, |state, cx| state.confirm_current(window, cx))
+                state.update(cx, |state, cx| state.confirm_current(window, cx));
+                true
             }
             "enter" => false,
             _ => state.update(cx, |state, cx| state.activate_shortcut(key, window, cx)),

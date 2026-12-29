@@ -408,6 +408,7 @@ impl DisplayMap {
         let new_candidates = extract_fold_ranges(edit_byte_range, new_text);
         self.fold_map
             .merge_candidates_for_edit(new_start_line, new_end_line, new_candidates);
+        self.rebuild_fold_projection();
     }
 
     /// Update text (incremental or full)

@@ -145,6 +145,21 @@ impl Lsp {
         self.update_inlay_hints(text, window, cx);
     }
 
+    pub(crate) fn drop_results_of_removed_providers(&mut self) {
+        if self.document_color_provider.is_none() {
+            self.document_colors.clear();
+            self._document_color_task = Task::ready(());
+        }
+        if self.semantic_tokens_provider.is_none() {
+            self.semantic_tokens.clear();
+            self._semantic_tokens_task = Task::ready(());
+        }
+        if self.inlay_hint_provider.is_none() {
+            self.inlay_hints.clear();
+            self._inlay_hint_task = Task::ready(());
+        }
+    }
+
     /// Reset all LSP states.
     pub(crate) fn reset(&mut self) {
         self.document_colors.clear();

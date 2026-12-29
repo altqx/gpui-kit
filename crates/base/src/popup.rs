@@ -292,6 +292,34 @@ mod tests {
         }
     }
 
+    struct ScrolledOutHarness;
+
+    impl Render for ScrolledOutHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().absolute().left(px(-300.)).w(px(500.)).child(
+                Popup::new("popup", div().w(px(500.)).h(px(20.)))
+                    .anchor(Anchor::TopRight)
+                    .content(
+                        div()
+                            .debug_selector(|| "popup-content".into())
+                            .w(px(100.))
+                            .h(px(20.)),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_popup_laid_out_before_the_window_origin_keeps_its_width(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, _| ScrolledOutHarness);
+        for _ in 0..2 {
+            view.update(window, |_, cx| cx.notify());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let content = window.debug_bounds("popup-content").unwrap();
+        assert_eq!((content.left(), content.right()), (px(100.), px(200.)));
+    }
+
     /// A caller that styles its own surface — a hover card, a dropdown — does
     /// not have to remember to block the mouse. The host does it, so the panel
     /// a popup covers stops reacting to a pointer that is over the popup.

@@ -91,8 +91,8 @@ Rating::new("rating")
 
 The rating component has special click behavior:
 
-- Clicking on a star that's already filled will reduce the rating by 1
-- Clicking on an unfilled star will set the rating to that star's value
+- Clicking on the star that matches the current rating will reduce the rating by 1
+- Clicking on any other star will set the rating to that star's value
 
 The `on_click` callback receives the new rating value as `&usize`.
 

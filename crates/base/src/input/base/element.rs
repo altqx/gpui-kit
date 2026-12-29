@@ -747,8 +747,8 @@ fn visible_buffer_span(
 }
 
 /// Overview ruler marks in display rows, sorted by lane and row. Painting keeps
-/// them while the decorations, the text, the folds and the wrapping stay the same,
-/// and only maps them onto the track each frame.
+/// them while the decorations, the text, the folds, the wrapping and the spacers
+/// stay the same, and only maps them onto the track each frame.
 #[derive(Default)]
 pub(super) struct OverviewRulerRows {
     key: Option<OverviewRulerKey>,
@@ -759,8 +759,7 @@ pub(super) struct OverviewRulerRows {
 struct OverviewRulerKey {
     decorations: u64,
     document: u64,
-    wrap_rows: usize,
-    display_rows: usize,
+    display_map: usize,
     wrap_width: Option<Pixels>,
     folds: Vec<FoldRange>,
 }
@@ -773,8 +772,7 @@ impl OverviewRulerKey {
     ) -> bool {
         self.decorations == state.extras.overview_ruler_revision()
             && self.document == state.document_revision
-            && self.wrap_rows == state.display_map.wrap_row_count()
-            && self.display_rows == state.display_map.display_row_count()
+            && self.display_map == state.display_map.version()
             && self.wrap_width == snapshot.wrap_width
             && self.folds.as_slice() == state.display_map.folded_ranges()
     }
@@ -829,8 +827,7 @@ fn layout_overview_ruler<M: InputModeKind>(
             key: Some(OverviewRulerKey {
                 decorations: state.extras.overview_ruler_revision(),
                 document: state.document_revision,
-                wrap_rows: state.display_map.wrap_row_count(),
-                display_rows: state.display_map.display_row_count(),
+                display_map: state.display_map.version(),
                 wrap_width: snapshot.wrap_width,
                 folds: state.display_map.folded_ranges().to_vec(),
             }),
@@ -1010,7 +1007,7 @@ use super::MASK_CHAR;
 /// The masked string consists of `MASK_CHAR` repeated once per character in the original text.
 /// Since `MASK_CHAR` may be multi-byte in UTF-8, the byte offset in the masked string is
 /// `char_index * MASK_CHAR.len_utf8()`.
-fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
+pub(super) fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
     text.offset_to_char_index(original_offset) * MASK_CHAR.len_utf8()
 }
 
@@ -1321,9 +1318,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         });
         window.on_mouse_event({
             let state = self.state.clone();
-            move |_: &gpui::MouseExitEvent, phase, _, cx| {
+            move |event: &gpui::MouseExitEvent, phase, _, cx| {
                 if phase.capture() {
-                    state.update(cx, |state, cx| state.cancel_mouse_gesture(cx));
+                    state.update(cx, |state, cx| state.on_mouse_exit(event, cx));
                 }
             }
         });
@@ -1424,13 +1421,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         let selection = *state.active_selection();
         let mut selected_range = selection;
-        let mut cursor = selection.cursor_offset();
-        if let Some(ime_marked_range) = &state.ime_marked_range {
-            selected_range = (ime_marked_range.end..ime_marked_range.end).into();
-            cursor = ime_marked_range.end;
+        let cursor = selection.cursor_offset();
+        if state.ime_marked_range.is_some() {
+            selected_range = (cursor..cursor).into();
         }
         let is_selected_all = selected_range.len() == state.text.len();
-        let selection_changed = state.last_selected_range != Some(selected_range);
+        let selection_changed = state.last_selected_range != Some(selection);
         let auto_scrolling = state.auto_scroll.is_active();
         if (selection_changed || reveal_on_resize) && !is_selected_all && !auto_scrolling {
             let display_row_for = |offset: usize| -> usize {
@@ -1504,6 +1500,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let visible_buffer_lines = &last_layout.visible_buffer_lines;
         let caret_for = |row: usize, offset: usize, affinity: bool| -> Point<Pixels> {
             let line_first_display_row = state.display_map.buffer_line_to_display_row(row);
+            let ghost_height = last_layout
+                .ghost_lines
+                .filter(|(ghost_row, _)| row > *ghost_row)
+                .map_or(px(0.), |(_, height)| height);
+            let display_row_y =
+                |display_row: usize| last_layout.display_row_y(display_row) + ghost_height;
             if let Some(vi) = visible_buffer_lines.iter().position(|&bl| bl == row) {
                 let line = &lines[vi];
                 let line_start = last_layout.visible_line_byte_offsets[vi];
@@ -1514,19 +1516,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     } else {
                         0
                     };
-                    return point(
-                        pos.x,
-                        last_layout.display_row_y(line_first_display_row + sub_row),
-                    );
+                    return point(pos.x, display_row_y(line_first_display_row + sub_row));
                 }
             }
             if state.masked {
-                return point(px(0.), last_layout.display_row_y(line_first_display_row));
+                return point(px(0.), display_row_y(line_first_display_row));
             }
             point(
                 px(0.),
-                last_layout
-                    .display_row_y(state.display_map.offset_to_display_row(offset, affinity)),
+                display_row_y(state.display_map.offset_to_display_row(offset, affinity)),
             )
         };
 
@@ -1537,11 +1535,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
             let mut selected_range = *selection;
             let mut cursor = selection.cursor_offset();
-            if is_active {
-                if let Some(ime_marked_range) = &state.ime_marked_range {
-                    selected_range = (ime_marked_range.end..ime_marked_range.end).into();
-                    cursor = ime_marked_range.end;
-                }
+            if is_active && state.ime_marked_range.is_some() {
+                selected_range = (cursor..cursor).into();
             }
             let is_selected_all = selected_range.len() == state.text.len();
 
@@ -1705,16 +1700,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return None;
         }
 
-        let mut y = last_layout.visible_top;
         let mut rows = Vec::new();
-        for (ix, (&line_offset, line)) in last_layout
+        for ((&line_offset, line), (mut y, _)) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
-            .enumerate()
+            .zip(last_layout.row_extents())
         {
-            let (spacer_above, spacer_below) = last_layout.spacers(ix);
-            y += spacer_above;
             let mut offset = line_offset;
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
                 let end = offset + shaped.len;
@@ -1742,7 +1734,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 offset = end;
                 y += last_layout.line_height;
             }
-            y += spacer_below;
         }
         (!rows.is_empty()).then_some(rows)
     }
@@ -2343,10 +2334,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         let line_number_hitbox = window.insert_hitbox(
             Bounds::new(
-                point(
-                    origin_x + last_layout.gutter_origin_x,
-                    bounds.origin.y + last_layout.visible_top,
-                ),
+                point(origin_x + last_layout.gutter_origin_x, bounds.origin.y),
                 size(last_layout.line_number_width, bounds.size.height),
             ),
             HitboxBehavior::Normal,
@@ -2364,16 +2352,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             }
 
             let mut infos = Vec::with_capacity(last_layout.visible_buffer_lines.len());
-            let mut offset_y = last_layout.visible_top;
 
-            for (ix, (line, &buffer_line)) in last_layout
-                .lines
+            for (&buffer_line, (offset_y, _)) in last_layout
+                .visible_buffer_lines
                 .iter()
-                .zip(last_layout.visible_buffer_lines.iter())
-                .enumerate()
+                .zip(last_layout.row_extents())
             {
-                let (spacer_above, spacer_below) = last_layout.spacers(ix);
-                offset_y += spacer_above;
                 if state.display_map.is_fold_candidate(buffer_line) {
                     let is_folded = state.display_map.is_folded_at(buffer_line);
                     infos.push(FoldInfo {
@@ -2383,8 +2367,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         offset_y,
                     });
                 }
-
-                offset_y += line.wrapped_lines.len() * last_layout.line_height + spacer_below;
             }
 
             infos
@@ -3157,7 +3139,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .char_indices()
                         .nth(indent as usize)
                         .map_or(text.len(), |(ix, _)| ix);
-                    lines[0].x_for_index(bytes)
+                    lines[0].indent_width(bytes)
                 } else {
                     px(0.)
                 };
@@ -3254,10 +3236,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .and_then(|c| c.key.as_ref())
             .map_or(bounds.size.width, |k| k.2);
         let mut placements = Vec::new();
-        let mut y = layout.visible_top;
-        for (ix, &row) in layout.visible_buffer_lines.iter().enumerate() {
-            let (spacer_above, spacer_below) = layout.spacers(ix);
-            y += spacer_above;
+        for (ix, (&row, (y, _))) in layout
+            .visible_buffer_lines
+            .iter()
+            .zip(layout.row_extents())
+            .enumerate()
+        {
             let start = state.text.line_start_offset(row);
             let end = state.text.line_end_offset(row);
             let spans = state.token_spans();
@@ -3272,7 +3256,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     ));
                 }
             }
-            y += layout.lines[ix].size(layout.line_height).height + spacer_below;
         }
         let mut out = Vec::new();
         let mut token_bounds = std::collections::HashMap::new();
@@ -3547,14 +3530,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .nth(line_item.indent as usize)
                     .map(|(ix, _)| ix)
                     .unwrap_or(line_text.len());
-                // The indent ends after its last character, before any hint at the next one.
-                let last_char = line_text[..indent_byte_len]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(ix, _)| ix);
-                wrapped_lines[0]
-                    .x_range_for_chars(last_char..indent_byte_len)
-                    .1
+                wrapped_lines[0].indent_width(indent_byte_len)
             } else {
                 px(0.)
             };
@@ -3832,8 +3808,6 @@ pub(super) struct PrepaintState {
     /// Each is the shaped number and the count of soft wrapped rows it spans.
     line_numbers: Option<Vec<(ShapedLine, usize)>>,
     line_number_baseline_offset: Pixels,
-    /// Size of the scrollable area by entire lines.
-    scroll_size: Size<Pixels>,
     /// Caret bounds for every selection, active flagged.
     cursor_infos: Vec<CursorRenderInfo>,
     #[allow(dead_code)]
@@ -4398,10 +4372,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
             runs
         } else {
+            let first = last_layout.visible_range_offset.start;
             split_run_for_ime_underline(
                 run,
                 0..display_text.len(),
-                ime_marked_range,
+                ime_marked_range.map(|range| {
+                    range.start.saturating_sub(first)..range.end.saturating_sub(first)
+                }),
                 marked_run.underline,
             )
             .into_vec()
@@ -4414,7 +4391,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     && window.is_window_active()
                     && state.has_selection_focus(window, cx) =>
             {
-                // The runs are read from the first visible line on.
                 let first = last_layout.visible_range_offset.start;
                 let selected: Vec<_> = selected_display_ranges(state)
                     .into_iter()
@@ -4564,6 +4540,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         );
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
+        last_layout.ghost_lines = (ghost_line_count > 0).then(|| {
+            let cursor = state.active_selection().cursor_offset();
+            (state.text.offset_to_point(cursor).row, ghost_lines_height)
+        });
 
         let display_rows = state.display_map.display_row_count();
         let empty_bottom_height = empty_bottom_height(
@@ -4697,9 +4677,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 last_layout.lines = Rc::new(lines);
             }
         }
-        last_layout.ghost_lines = current_row
-            .filter(|_| ghost_line_count > 0)
-            .map(|row| (row, ghost_lines_height));
         let active_row = {
             let state = self.state.read(cx);
             current_row.filter(|_| {
@@ -4937,7 +4914,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             hitbox,
             bounds,
             last_layout,
-            scroll_size,
             line_numbers,
             line_number_baseline_offset,
             cursor_infos,
@@ -5069,17 +5045,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
         }
 
-        // Keep scrollbar offset always be positive，Start from the left position
-        let scroll_offset = if text_align == TextAlign::Right {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-        } else if text_align == TextAlign::Center {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width)
-                .half()
-                .max(px(0.))
-        } else {
-            px(0.)
-        };
-
         let gutter_bounds = editor_gutter_bounds(
             input_bounds,
             prepaint.last_layout.line_number_width,
@@ -5111,7 +5076,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 .zip(prepaint.last_layout.row_extents())
             {
                 let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + scroll_offset,
+                    origin.x + prepaint.last_layout.text_origin_x,
                     origin.y + top,
                 );
 
@@ -5188,10 +5153,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             {
                 let row = buffer_line;
                 let line_y = origin.y + top;
-                let p = point(
-                    origin.x + prepaint.last_layout.text_origin_x + (scroll_offset),
-                    line_y,
-                );
+                let p = point(origin.x + prepaint.last_layout.text_origin_x, line_y);
 
                 // Paint the actual line
                 line.paint(
@@ -6452,6 +6414,11 @@ mod tests {
                 assert_eq!(bounds.origin.y, before[row].origin.y + ghost, "row {row}");
                 assert_eq!(bounds.size, before[row].size);
             }
+            let second_row = editor.read(cx).row_bounds(1).unwrap().origin.y;
+            let corners = TextElement::<EditorMode>::layout_range_corners(&(4..7), &layout);
+            assert_eq!(bounds.origin.y + corners.unwrap()[0].top_left.y, second_row);
+            let range = editor.read(cx).range_to_bounds(&(4..7)).unwrap();
+            assert_eq!(range.origin.y, second_row);
 
             let decorations = TextElement::new(editor.clone()).layout_line_decorations(
                 input_bounds.origin.x,
@@ -7836,6 +7803,110 @@ mod tests {
             let layout = state.last_layout.as_ref().unwrap();
             let rows = viewport_visible_lines(state.input_bounds.size.height, layout.line_height);
             assert!(layout.visible_range.len() >= rows);
+        });
+    }
+
+    #[gpui::test]
+    fn a_composition_in_a_scrolled_textarea_shows_its_underline_and_caret(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut textarea = None;
+        let window = cx.open_window(size(px(240.), px(400.)), |window, cx| {
+            let state = cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx).default_value("line\n".repeat(80))
+            });
+            textarea = Some(state.clone());
+            TextareaHarness(state)
+        });
+        let textarea = textarea.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let start = textarea.update(cx, |state, cx| {
+                state.focus(window, cx);
+                let start = state.text.line_start_offset(60);
+                state.set_selected_range(start..start, cx);
+                start
+            });
+            window.draw(cx).clear(cx);
+            textarea.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "abcdef", Some(2..2), window, cx)
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+
+            let state = textarea.read(cx);
+            let layout = state.last_layout.as_ref().unwrap();
+            assert!(layout.visible_range_offset.start > 0);
+            let marked = state.range_to_bounds(&(start..start + 6)).unwrap();
+            let underlines = window.painted_underlines();
+            assert_eq!(underlines.len(), 1);
+            assert!(
+                underlines[0]
+                    .bounds
+                    .intersects(&marked.scale(window.scale_factor()))
+            );
+            let caret = layout.cursor_bounds.unwrap();
+            let inside = state.range_to_bounds(&(start + 2..start + 2)).unwrap();
+            assert!((caret.left() - inside.left()).abs() < px(0.01));
+
+            textarea.update(cx, |state, cx| {
+                state.set_scroll_offset(Point::default(), cx)
+            });
+            for _ in 0..3 {
+                window.draw(cx).clear(cx);
+            }
+            assert_eq!(textarea.read(cx).scroll_offset().y, px(0.));
+        });
+    }
+
+    #[gpui::test]
+    fn overflowing_aligned_text_is_painted_at_its_caret(cx: &mut TestAppContext) {
+        struct Field(Entity<crate::input::InputState>);
+        impl Render for Field {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(120.)).child(crate::input::Input::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let mut input = None;
+        let window = cx.open_window(size(px(240.), px(100.)), |window, cx| {
+            let state = cx.new(|cx| crate::input::InputState::new(window, cx));
+            input = Some(state.clone());
+            Field(state)
+        });
+        let input = input.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            for alignment in [TextAlign::Right, TextAlign::Center] {
+                input.update(cx, |state, cx| {
+                    state.unmark_text(window, cx);
+                    state.set_value("wide text ".repeat(20), window, cx);
+                    state.set_text_align(alignment, cx);
+                    state.focus(window, cx);
+                    let end = state.text.len();
+                    state.set_selected_range(end..end, cx);
+                });
+                window.draw(cx).clear(cx);
+                input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, "abc", None, window, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+
+                let state = input.read(cx);
+                assert!(state.scroll_offset().x < px(0.), "{alignment:?}");
+                let end = state.text.len();
+                let marked = state.range_to_bounds(&(end - 3..end)).unwrap();
+                let underlines = window.painted_underlines();
+                assert_eq!(underlines.len(), 1, "{alignment:?}");
+                assert!(
+                    underlines[0]
+                        .bounds
+                        .intersects(&marked.scale(window.scale_factor())),
+                    "{alignment:?}"
+                );
+            }
         });
     }
 
@@ -9962,6 +10033,35 @@ mod tests {
                 top(window, cx) > folded,
                 "new decorations replace the old marks"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn overview_ruler_marks_follow_spacers_that_keep_the_row_count(cx: &mut TestAppContext) {
+        use crate::input::Spacer;
+        let (editor, window, held) = spaced_editor(cx, false, vec![Spacer::above(1, 3)]);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let _ruler = editor.update(cx, |state, cx| {
+                let range = state.text.line_start_offset(3)..state.text.line_start_offset(4);
+                state.create_overview_ruler_decorations_collection(
+                    vec![OverviewRulerDecoration::new(range)],
+                    cx,
+                )
+            });
+            let top = |window: &mut Window, cx: &mut App| {
+                window.draw(cx).clear(cx);
+                let state = editor.read(cx);
+                let snapshot = state.editor_scrollbar_snapshot.get().unwrap();
+                layout_overview_ruler(state, &snapshot, Scrollbar::width())[0]
+                    .bounds
+                    .top()
+            };
+            let below_spacers = top(window, cx);
+
+            *held.spacers.borrow_mut() = vec![Spacer::above(10, 3)];
+            editor.update(cx, |state, cx| state.refresh_spacers(cx));
+            assert!(top(window, cx) < below_spacers);
         });
     }
 

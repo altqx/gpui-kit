@@ -292,6 +292,7 @@ where
     ) {
         if ix.section == 0 && ix.row == 0 {
             // If the item is the first item, scroll to the top.
+            self.deferred_scroll_to_index = None;
             let mut offset = self.scroll_handle.base_handle().offset();
             offset.y = px(0.);
             self.scroll_handle.base_handle().set_offset(offset);
@@ -359,8 +360,10 @@ where
     /// Whether the selection still points at a row: results that arrive after
     /// it was made may have fewer.
     pub(crate) fn selected_item_exists(&self, cx: &App) -> bool {
-        self.selected_index
-            .is_some_and(|ix| ix.row < self.delegate.items_count(ix.section, cx))
+        self.selected_index.is_some_and(|ix| {
+            ix.section < self.delegate.sections_count(cx).max(1)
+                && ix.row < self.delegate.items_count(ix.section, cx)
+        })
     }
 
     /// Select the first row, even before the rows have been laid out.
@@ -388,7 +391,12 @@ where
         }
     }
 
-    fn start_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_search(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.search(query, true, window, cx);
     }
 
@@ -495,7 +503,7 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.rows_cache.len() == 0 {
+        if self.rows_cache.len() == 0 || !self.selected_item_exists(cx) {
             return;
         }
 
@@ -613,7 +621,7 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
-        let position_in_set = self.rows_cache.item_position_of(&ix).unwrap_or(ix.row + 1);
+        let position_in_set = self.rows_cache.item_position_of(&ix).unwrap_or(ix.row);
         let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
@@ -1157,6 +1165,45 @@ mod measurement_tests {
     }
 
     #[gpui::test]
+    fn enter_ignores_a_selected_row_that_newer_results_removed(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        let confirmed = Rc::new(RefCell::new(Vec::new()));
+        let list = window.update(|window, cx| {
+            let list = cx.new(|cx| ListState::new(Delegate { counts: vec![0] }, window, cx));
+            let confirmed = confirmed.clone();
+            cx.subscribe(&list, move |_, event: &ListEvent, _| {
+                if let ListEvent::Confirm(ix) = event {
+                    confirmed.borrow_mut().push(*ix);
+                }
+            })
+            .detach();
+            list
+        });
+        let remaining = IndexPath::new(1);
+        for selected in [IndexPath::new(5), IndexPath::new(0).section(1), remaining] {
+            window.draw(
+                gpui::point(px(0.), px(0.)),
+                size(px(300.), px(300.)),
+                |window, cx| {
+                    list.update(cx, |list, cx| {
+                        list.delegate.counts = vec![10, 3];
+                        list.prepare_items_if_needed(window, cx);
+                        list.select_item(selected, window, cx);
+                        list.delegate.counts = vec![2];
+                        list.on_action_confirm(&Confirm { secondary: false }, window, cx);
+                    });
+                    div()
+                },
+            );
+        }
+        window.run_until_parked();
+        assert_eq!(*confirmed.borrow(), [remaining]);
+    }
+
+    #[gpui::test]
     fn measures_an_existing_row_when_the_requested_item_is_absent(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let window = cx.add_empty_window();
@@ -1339,10 +1386,10 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     list.prepare_items_if_needed(window, cx);
                     for (index, position) in [
-                        (IndexPath::new(0), 1),
-                        (IndexPath::new(1), 2),
-                        (IndexPath::new(0).section(1), 3),
-                        (IndexPath::new(2).section(1), 5),
+                        (IndexPath::new(0), 0),
+                        (IndexPath::new(1), 1),
+                        (IndexPath::new(0).section(1), 2),
+                        (IndexPath::new(2).section(1), 4),
                     ] {
                         let element = list.render_list_item(index, window, cx).into_element();
                         let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());

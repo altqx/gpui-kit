@@ -321,7 +321,7 @@ fn control_corner_radii(
     corner_radii: Corners<Pixels>,
     rtl: bool,
 ) -> Corners<Pixels> {
-    // The group is a `flex_row_dir` row, laid out from the right in RTL.
+    // The group is laid out from the right in RTL.
     let (leftmost, rightmost) = if rtl { (count - 1, 0) } else { (0, count - 1) };
     Corners {
         top_left: if ix == leftmost {
@@ -372,11 +372,12 @@ impl RenderOnce for WindowControls {
         // compositor may support neither minimize nor maximize.
         let buttons = supported_buttons(self.buttons, window.window_controls());
         let count = buttons.len();
-        let rtl = LayoutDirection::global(cx).is_rtl();
+        let rtl = !cfg!(target_os = "linux") && LayoutDirection::global(cx).is_rtl();
 
-        // In RTL the controls sit on the start (left) edge, close outermost.
+        // In RTL the controls sit on the start (left) edge, close outermost,
+        // except on Linux, whose button layout is physical.
         h_flex()
-            .flex_row_dir(cx)
+            .when(rtl, |this| this.flex_row_reverse())
             .id(self.id)
             .test_support()
             .items_center()
@@ -441,6 +442,12 @@ impl RenderOnce for TitleBar {
                 .observe_button_layout_changed(_window, |_, _, cx| cx.notify()),
         });
         let radii = crate::window_corner_radii(window, cx);
+        let title_bar = cx.theme().tokens.title_bar;
+        let background = if title_bar.background == Background::from(title_bar.color) {
+            default_title_bar_background(cx.theme().title_bar, cx.theme().background)
+        } else {
+            title_bar.background
+        };
         let button_layout = window_button_layout(cx);
         // The start controls (Linux only) sit after the bar's left padding,
         // so they round concentrically with the window corner. An absolute
@@ -501,10 +508,7 @@ impl RenderOnce for TitleBar {
                 .rounded_tr(radii.top_right)
                 .border_b_1()
                 .border_color(cx.theme().title_bar_border)
-                .bg(default_title_bar_background(
-                    cx.theme().title_bar,
-                    cx.theme().background,
-                ))
+                .bg(background)
                 .refine_style(&self.style)
                 .when(is_linux, |this| {
                     this.on_double_click(|_, window, _| window.zoom_window())

@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
-use crate::{ActiveTheme, Sizable, Size, StyledExt as _, avatar::Avatar};
+use crate::{ActiveTheme, IconName, Sizable, Size, StyledExt as _, avatar::Avatar};
 
 /// A grouped avatars to display in a compact layout.
 #[derive(IntoElement)]
@@ -89,7 +89,7 @@ impl RenderOnce for AvatarGroup {
             .children(if self.ellipsis && avatars_len > self.limit {
                 Some(
                     Avatar::new()
-                        .name("⋯")
+                        .placeholder(IconName::Ellipsis)
                         .bg(cx.theme().tokens.secondary)
                         .text_color(cx.theme().muted_foreground)
                         .with_size(self.size)

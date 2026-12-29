@@ -158,6 +158,7 @@ pub struct BaseShowcase {
     slider: gpui::Entity<SliderState>,
     stack: gpui::Entity<NavStackState>,
     input: gpui::Entity<InputState>,
+    number_input: gpui::Entity<InputState>,
     textarea: gpui::Entity<TextareaState>,
     editor: gpui::Entity<EditorState>,
     otp: gpui::Entity<OtpState>,
@@ -184,22 +185,20 @@ impl BaseShowcase {
     pub fn new(component: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         activate_palette(window, cx);
         let component = component.into();
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
-                .placeholder("Type something…")
-                .default_value(if component == "number-input" {
-                    "12"
-                } else {
-                    "Hello GPUI"
+        let [input, number_input] = ["Hello GPUI", "12"].map(|value| {
+            cx.new(|cx| {
+                let mut state = InputState::new(window, cx)
+                    .placeholder("Type something…")
+                    .default_value(value);
+                state.set_editor_style(InputEditorStyle {
+                    foreground: example_rgb(0x171717).into(),
+                    muted_foreground: example_rgb(0x737373).into(),
+                    selection: gpui::hsla(0.6, 0.8, 0.7, 0.45),
+                    caret: example_rgb(0x171717).into(),
+                    ..InputEditorStyle::default()
                 });
-            state.set_editor_style(InputEditorStyle {
-                foreground: example_rgb(0x171717).into(),
-                muted_foreground: example_rgb(0x737373).into(),
-                selection: gpui::hsla(0.6, 0.8, 0.7, 0.45),
-                caret: example_rgb(0x171717).into(),
-                ..InputEditorStyle::default()
-            });
-            state
+                state
+            })
         });
         let toolbar_search = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Search");
@@ -276,8 +275,10 @@ impl BaseShowcase {
             |_, _, _: &gpui_base::input::InputEvent, cx| cx.notify(),
         )
         .detach();
-        if matches!(component.as_str(), "input" | "number-input") {
+        if component == "input" {
             input.update(cx, |state, cx| state.focus(window, cx));
+        } else if component == "number-input" {
+            number_input.update(cx, |state, cx| state.focus(window, cx));
         } else if component == "textarea" {
             textarea.update(cx, |state, cx| state.focus(window, cx));
         } else if component == "editor" {
@@ -371,6 +372,7 @@ impl BaseShowcase {
             slider,
             stack,
             input,
+            number_input,
             textarea,
             editor,
             otp,
@@ -443,6 +445,8 @@ impl BaseShowcase {
             ..InputEditorStyle::default()
         };
         self.input
+            .update(cx, |state, _| state.set_editor_style(style()));
+        self.number_input
             .update(cx, |state, _| state.set_editor_style(style()));
         self.textarea
             .update(cx, |state, _| state.set_editor_style(style()));

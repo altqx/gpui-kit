@@ -28,6 +28,7 @@ pub(crate) struct HoverDefinition {
     /// The range of the symbol that triggered the hover.
     symbol_range: Range<usize>,
     pub(crate) locations: Rc<Vec<lsp_types::LocationLink>>,
+    awaiting_answer: bool,
 }
 
 impl HoverDefinition {
@@ -46,8 +47,7 @@ impl HoverDefinition {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.symbol_range = 0..0;
-        self.locations = Rc::new(vec![]);
+        *self = Self::default();
     }
 
     pub(crate) fn is_same(&self, offset: usize) -> bool {
@@ -74,10 +74,14 @@ impl InputBaseState<EditorMode> {
         let task = provider.definitions(&self.text, offset, window, cx);
         let mut symbol_range = self.text.word_range(offset).unwrap_or(offset..offset);
         let editor = cx.entity();
+        self.extras.hover_definition.awaiting_answer = true;
         self.extras.lsp._hover_task = cx.spawn_in(window, async move |_, cx| {
             let locations = task.await?;
 
             _ = editor.update(cx, |editor, cx| {
+                if !editor.extras.hover_definition.awaiting_answer {
+                    return;
+                }
                 if locations.is_empty() {
                     editor.extras.hover_definition.clear();
                 } else {

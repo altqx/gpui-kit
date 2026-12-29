@@ -235,7 +235,7 @@
           "type": ["string", "null"]
         },
         "group_box.title.foreground": {
-          "description": "Title text color for GroupBox.",
+          "description": "Title text color for GroupBox, fallback to `muted_foreground`.",
           "type": ["string", "null"]
         },
         "info.background": {

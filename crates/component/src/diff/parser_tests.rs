@@ -59,8 +59,38 @@ fn multi_file_missing_sides_metadata_and_binary() {
 }
 
 #[test]
+fn plain_unified_binary_differences_are_their_own_files() {
+    let patch = "Binary files old/0.png and new/0.png differ\n--- old/a.txt\n+++ new/a.txt\n@@ -1 +1 @@\n-old\n+new\nBinary files old/b and c.png and new/b and c.png differ\nBinary files old/d.png and new/d.png differ\ndiff -ru old/e.txt new/e.txt\n--- old/e.txt\n+++ new/e.txt\n@@ -1 +1 @@\n-x\n+y\n";
+    let files = DiffFile::parse(patch).unwrap();
+    let summary: Vec<_> = files
+        .iter()
+        .map(|file| {
+            (
+                file.original_path().unwrap().as_str(),
+                file.path().as_str(),
+                file.is_binary(),
+                file.lines_count(DiffSide::Modified),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("old/0.png", "new/0.png", true, 0),
+            ("old/a.txt", "new/a.txt", false, 1),
+            ("old/b and c.png", "new/b and c.png", true, 0),
+            ("old/d.png", "new/d.png", true, 0),
+            ("old/e.txt", "new/e.txt", false, 1),
+        ]
+    );
+}
+
+#[test]
 fn newline_markers_and_transport_are_distinct() {
     let files = DiffFile::parse("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n").unwrap();
+    assert_eq!(files[0].source(DiffSide::Original), "old");
+    assert_eq!(files[0].source(DiffSide::Modified), "new");
+    let files = DiffFile::parse("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n\\ Kein Zeilenumbruch am Dateiende.\n+new\n\\ Kein Zeilenumbruch am Dateiende.\n").unwrap();
     assert_eq!(files[0].source(DiffSide::Original), "old");
     assert_eq!(files[0].source(DiffSide::Modified), "new");
     let files = DiffFile::parse("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\r\n+new\r\n").unwrap();

@@ -5,7 +5,7 @@ use gpui::{
 use jiff::civil::Weekday;
 use rust_i18n::t;
 
-use crate::{ActiveTheme, Icon, IconName, Sizable, Size, StyledExt as _};
+use crate::{ActiveTheme, Icon, IconName, Sizable, Size, StyledExt as _, ThemeStyled as _};
 
 use gpui_base::{Calendar as BaseCalendar, CalendarItemKind, LayoutDirection};
 pub use gpui_base::{CalendarEvent, CalendarState, Date, Matcher};
@@ -100,7 +100,7 @@ impl RenderOnce for Calendar {
                 .into(),
                 _ => value.to_string().into(),
             })
-            .item(move |item, state, _, cx| {
+            .item(move |item, state, window, cx| {
                 let item = match state.kind() {
                     // Previous points toward the start edge: the right in RTL.
                     CalendarItemKind::Previous => item
@@ -194,6 +194,10 @@ impl RenderOnce for Calendar {
                     this.bg(cx.theme().accent)
                         .text_color(cx.theme().accent_foreground)
                 })
+                .when(
+                    state.is_focused() && window.last_input_was_keyboard(),
+                    |this| this.focus_ring_style(window, cx),
+                )
                 .into_any_element()
             })
             .border_1()

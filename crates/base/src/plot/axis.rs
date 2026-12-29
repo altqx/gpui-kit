@@ -3,10 +3,7 @@ use gpui::{
     Window, point, px,
 };
 
-use super::{
-    label::PlotLabel, label::TEXT_GAP, label::TEXT_HEIGHT, label::TEXT_SIZE, label::Text,
-    origin_point,
-};
+use super::{label::PlotLabel, label::TEXT_GAP, label::TEXT_SIZE, label::Text, origin_point};
 
 /// The x-axis gutter for labels at the default [`TEXT_SIZE`].
 #[deprecated(
@@ -185,7 +182,7 @@ impl PlotAxis {
             .map(|t| {
                 let y = match self.x_label_side {
                     AxisLabelSide::End => x + px(TEXT_GAP * 3.),
-                    AxisLabelSide::Start => x - px(TEXT_GAP + TEXT_HEIGHT),
+                    AxisLabelSide::Start => x - t.font_size - px(TEXT_GAP * 2.),
                 };
                 axis_text(t, point(t.tick, y))
             })
@@ -201,7 +198,7 @@ impl PlotAxis {
                     AxisLabelSide::End => y + px(TEXT_GAP),
                     AxisLabelSide::Start => y - px(TEXT_GAP),
                 };
-                axis_text(t, point(x, t.tick - px(TEXT_SIZE / 2.)))
+                axis_text(t, point(x, t.tick - t.font_size / 2.))
             })
             .collect()
     }
@@ -296,7 +293,7 @@ mod tests {
         // The side set after the labels still applies to them.
         assert_eq!(
             labels_first.x_texts(px(50.))[0].origin.y,
-            px(50. - TEXT_GAP - TEXT_HEIGHT)
+            px(50. - TEXT_SIZE - TEXT_GAP * 2.)
         );
     }
 

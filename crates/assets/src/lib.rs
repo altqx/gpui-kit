@@ -41,7 +41,7 @@ mod wasm_assets;
 pub use native_assets::{AllAssets, Assets};
 
 #[cfg(target_family = "wasm")]
-pub use wasm_assets::Assets;
+pub use wasm_assets::{Assets, refresh_windows_on_download};
 
 /// On WASM, the complete catalog uses the same on-demand CDN source.
 #[cfg(target_family = "wasm")]

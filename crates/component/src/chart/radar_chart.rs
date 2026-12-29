@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, TooltipContent, caller_id};
+use super::{ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, TooltipContent, caller_id, set_series};
 
 const HALF_PI: f32 = PI / 2.;
 
@@ -81,9 +81,9 @@ where
 {
     data: Vec<T>,
     values: Vec<Rc<dyn Fn(&T) -> Y>>,
-    strokes: Vec<Hsla>,
-    fills: Vec<Background>,
-    names: Vec<SharedString>,
+    strokes: Vec<Option<Hsla>>,
+    fills: Vec<Option<Background>>,
+    names: Vec<Option<SharedString>>,
     tooltip_content: TooltipContent<T>,
     label: Option<Rc<dyn Fn(&T) -> RadarLabel + 'static>>,
     /// The text of each dimension's label, resolved once per frame in `prepaint`;
@@ -195,7 +195,7 @@ where
     /// Call after the matching [`RadarChart::value`]
     /// (e.g. `.value(..).stroke(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.names.push(name.into());
+        set_series(&mut self.names, self.values.len(), name.into());
         self
     }
 
@@ -260,7 +260,7 @@ where
     ///
     /// Defaults to the theme chart colors, cycled per series.
     pub fn stroke(mut self, stroke: impl Into<Hsla>) -> Self {
-        self.strokes.push(stroke.into());
+        set_series(&mut self.strokes, self.values.len(), stroke.into());
         self
     }
 
@@ -268,7 +268,7 @@ where
     ///
     /// Defaults to the series stroke color with 0.3 opacity.
     pub fn fill(mut self, fill: impl Into<Background>) -> Self {
-        self.fills.push(fill.into());
+        set_series(&mut self.fills, self.values.len(), fill.into());
         self
     }
 
@@ -370,6 +370,7 @@ where
         self.strokes
             .get(ix)
             .copied()
+            .flatten()
             .unwrap_or(palette[ix % palette.len()])
     }
 
@@ -411,7 +412,7 @@ where
     /// The domain includes zero so non-negative data starts at the center.
     /// Shared by `paint` and `tooltip_state` so the two stay in sync.
     fn scale(&self, outer_radius: f32) -> ScaleLinear<Y> {
-        let domain = if let Some(max_value) = self.max_value {
+        let mut domain = if let Some(max_value) = self.max_value {
             vec![Y::zero(), max_value]
         } else {
             self.data
@@ -420,6 +421,9 @@ where
                 .chain(Some(Y::zero()))
                 .collect()
         };
+        if domain.iter().all(|v| v.is_zero()) {
+            domain.push(Y::one());
+        }
 
         ScaleLinear::new(domain, [0., outer_radius])
     }
@@ -554,6 +558,7 @@ where
                 .fills
                 .get(i)
                 .copied()
+                .flatten()
                 .unwrap_or_else(|| stroke.opacity(0.3).into());
 
             let scale = scale.clone();
@@ -698,7 +703,7 @@ where
                     .iter()
                     .enumerate()
                     .map(|(i, value_fn)| {
-                        let name = self.names.get(i).cloned().unwrap_or_default();
+                        let name = self.names.get(i).cloned().flatten().unwrap_or_default();
                         Some((
                             self.series_stroke_from(&palette, i),
                             name,
@@ -772,6 +777,20 @@ mod tests {
 
         let values = (chart.values[0](&data[0]), chart.values[1](&data[0]));
         assert_eq!(values, (80., 60.));
+    }
+
+    #[test]
+    fn a_series_property_skips_earlier_series_that_left_it_unset() {
+        let chart = RadarChart::new([1f64, 2.])
+            .value(|d| *d)
+            .value(|d| d * 2.)
+            .stroke(gpui::red())
+            .fill(gpui::blue())
+            .name("B");
+
+        assert_eq!(chart.strokes, [None, Some(gpui::red())]);
+        assert_eq!(chart.fills, [None, Some(Background::from(gpui::blue()))]);
+        assert_eq!(chart.names, [None, Some(SharedString::from("B"))]);
     }
 
     /// Every string form the `label` closure may return lands on the text path,

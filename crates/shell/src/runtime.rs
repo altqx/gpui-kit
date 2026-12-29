@@ -1115,11 +1115,10 @@ impl Element for FailureDetailText {
     ) {
         let layout = self.styled_text.layout().clone();
         let projection = self.selection.update_runs(
-            &[TextSelectionRun::new(
-                self.text.clone(),
-                layout.clone(),
-                bounds,
-            )],
+            &[
+                TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)
+                    .with_text_align(window.text_style().text_align),
+            ],
             cx,
         );
         if let Some(range) = projection.ranges().first().and_then(Clone::clone) {

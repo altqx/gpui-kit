@@ -365,7 +365,7 @@ impl<M: OverlayMode> InputOverlayHost<M> {
                 && (was.replace_mode == search_signature.replace_mode
                     || panel_replace_mode == search_signature.replace_mode)
                 && was.activation_revision == search_signature.activation_revision
-                && self.search.read(cx).query(cx) == search_session.query;
+                && *self.search.read(cx).query() == search_session.query;
             self.search_signature = search_signature;
             if !query_echo {
                 self.search.update(cx, |panel, cx| {
@@ -540,6 +540,60 @@ mod tests {
                 "re-invoking search must select the query again"
             );
         });
+    }
+
+    #[gpui::test]
+    fn opening_search_finds_a_selection_with_a_tab_or_line_break(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        for selection in ["a\tb", "a\nb"] {
+            cx.update(|window, cx| {
+                let state =
+                    cx.new(|cx| crate::input::EditorState::new(window, cx).searchable(true));
+                state.update(cx, |state, cx| {
+                    state.set_value(format!("x {selection} y {selection}"), window, cx);
+                    state.set_selected_range(2..5, cx);
+                    state.open_search(false, cx);
+                });
+
+                let mut host = InputOverlayHost::new(state.clone(), window, cx);
+                for _ in 0..2 {
+                    host.sync(&state, window, cx);
+                    let session = state.read(cx).search_session();
+                    assert_eq!(session.query, selection);
+                    assert_eq!(session.matcher.label(), "1/2");
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn closed_overlays_release_their_menus_and_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let (completion, code_actions, owner) = cx.update(|window, cx| {
+            let state = cx.new(|cx| crate::input::EditorState::new(window, cx));
+            let host = InputOverlayHost::new(state.clone(), window, cx);
+            let lsp = host.lsp.as_ref().unwrap();
+            let menus = (lsp.completion.downgrade(), lsp.code_actions.downgrade());
+            state.update(cx, |state, cx| {
+                state.set_value("foo", window, cx);
+                state.present_hover(
+                    0..3,
+                    Hover {
+                        contents: HoverContents::Scalar(MarkedString::String("docs".into())),
+                        range: None,
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(render_overlays(&state, window, cx).len(), 1);
+            (menus.0, menus.1, state.downgrade())
+        });
+        cx.run_until_parked();
+        assert!(completion.upgrade().is_none());
+        assert!(code_actions.upgrade().is_none());
+        assert!(owner.upgrade().is_none());
     }
 
     /// Reopening search must preserve navigation already owned by Base.

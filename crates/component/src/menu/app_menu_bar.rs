@@ -12,7 +12,7 @@ use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, OwnedMenu, ParentElement,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
 const CONTEXT: &str = "AppMenuBar";
@@ -49,7 +49,7 @@ impl AppMenuBar {
 
     /// Reload the menus from the app.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let menu_bar = cx.entity();
+        let menu_bar = cx.weak_entity();
         let menus: Vec<OwnedMenu> = GlobalState::global(cx)
             .app_menus()
             .iter()
@@ -146,7 +146,7 @@ impl Render for AppMenuBar {
 
 /// A menu in the menu bar.
 pub(super) struct AppMenu {
-    menu_bar: Entity<AppMenuBar>,
+    menu_bar: WeakEntity<AppMenuBar>,
     ix: usize,
     name: SharedString,
     menu: OwnedMenu,
@@ -159,7 +159,7 @@ impl AppMenu {
     pub(super) fn new(
         ix: usize,
         menu: &OwnedMenu,
-        menu_bar: Entity<AppMenuBar>,
+        menu_bar: WeakEntity<AppMenuBar>,
         cx: &mut App,
     ) -> Entity<Self> {
         let name = menu.name.clone();
@@ -175,7 +175,9 @@ impl AppMenu {
 
     /// Whether this menu's popup is the one the menu bar currently has open.
     fn is_open(&self, cx: &App) -> bool {
-        self.menu_bar.read(cx).selected_index == Some(self.ix)
+        self.menu_bar
+            .upgrade()
+            .is_some_and(|menu_bar| menu_bar.read(cx).selected_index == Some(self.ix))
     }
 
     fn build_popup_menu(
@@ -183,7 +185,10 @@ impl AppMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
-        let action_context = self.menu_bar.read(cx).action_context.clone();
+        let action_context = self
+            .menu_bar
+            .upgrade()
+            .and_then(|menu_bar| menu_bar.read(cx).action_context.clone());
         let popup_menu = match self.popup_menu.as_ref() {
             None => {
                 let items = self.menu.items.clone();
@@ -226,7 +231,7 @@ impl AppMenu {
     ) {
         self._subscription.take();
         self.popup_menu.take();
-        self.menu_bar.update(cx, |state, cx| {
+        _ = self.menu_bar.update(cx, |state, cx| {
             state.on_cancel(&Cancel, window, cx);
         });
     }
@@ -257,7 +262,10 @@ impl AppMenu {
             return;
         }
 
-        let has_activated_menu = self.menu_bar.read(cx).has_activated_menu();
+        let has_activated_menu = self
+            .menu_bar
+            .upgrade()
+            .is_some_and(|menu_bar| menu_bar.read(cx).has_activated_menu());
         if !has_activated_menu {
             return;
         }
@@ -271,6 +279,10 @@ impl AppMenu {
 impl Render for AppMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.is_open(cx);
+        if !is_open {
+            self._subscription = None;
+            self.popup_menu = None;
+        }
 
         div()
             .id(self.ix)
@@ -319,7 +331,7 @@ impl Render for AppMenu {
 mod tests {
     use super::*;
 
-    use gpui::TestAppContext;
+    use gpui::{Menu, MenuItem, TestAppContext};
 
     struct TestRoot {
         menu_bar: Entity<AppMenuBar>,
@@ -379,5 +391,61 @@ mod tests {
             menu_bar.set_selected_index(Some(0), window, cx);
             assert_eq!(menu_bar.action_context.as_ref(), Some(&second_focus));
         });
+    }
+
+    fn set_app_menus(cx: &mut App) {
+        let menu = |name: &'static str| {
+            Menu::new(name)
+                .items([MenuItem::submenu(
+                    Menu::new("More").items([MenuItem::action("Close", Cancel)]),
+                )])
+                .owned()
+        };
+        GlobalState::global_mut(cx).set_app_menus(vec![menu("File"), menu("Edit")]);
+    }
+
+    #[gpui::test]
+    fn dropping_the_menu_bar_releases_it(cx: &mut TestAppContext) {
+        let menu_bar = cx.update(|cx| {
+            crate::init(cx);
+            set_app_menus(cx);
+            AppMenuBar::new(cx).downgrade()
+        });
+        cx.run_until_parked();
+        assert!(menu_bar.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn a_menu_returned_to_has_no_open_submenu(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            set_app_menus(cx);
+        });
+        let (root, cx) = cx.add_window_view(|_, cx| TestRoot {
+            menu_bar: AppMenuBar::new(cx),
+            first_focus: cx.focus_handle(),
+            second_focus: cx.focus_handle(),
+        });
+        let menu_bar = root.read_with(cx, |root, _| root.menu_bar.clone());
+        let open = |ix, cx: &mut gpui::VisualTestContext| {
+            menu_bar.update_in(cx, |menu_bar, window, cx| {
+                menu_bar.set_selected_index(Some(ix), window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let file_submenu_is_open = |cx: &mut gpui::VisualTestContext| {
+            menu_bar.read_with(cx, |menu_bar, cx| {
+                let popup_menu = menu_bar.menus[0].read(cx).popup_menu.as_ref().unwrap();
+                popup_menu.read(cx).active_submenu().is_some()
+            })
+        };
+
+        open(0, cx);
+        cx.simulate_keystrokes("down");
+        assert!(file_submenu_is_open(cx));
+
+        open(1, cx);
+        open(0, cx);
+        assert!(!file_submenu_is_open(cx));
     }
 }

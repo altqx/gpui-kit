@@ -71,6 +71,7 @@ pub(super) struct SearchPanel<M: crate::input::overlay::OverlayMode> {
     editor: WeakEntity<InputBaseState<M>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
+    query: gpui::SharedString,
     session: gpui_base::input::SearchSession,
     input_width: Pixels,
 
@@ -86,9 +87,8 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         self.session = session.clone();
     }
 
-    /// The query the panel's search input currently holds.
-    pub(super) fn query(&self, cx: &App) -> gpui::SharedString {
-        self.search_input.read(cx).value()
+    pub(super) fn query(&self) -> &gpui::SharedString {
+        &self.query
     }
 
     /// The panel's search input, so a test can assert what re-invoking search
@@ -119,6 +119,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                         // Handle search input changes
                         match ev {
                             InputEvent::Change => {
+                                this.query = this.search_input.read(cx).value();
                                 this.update_search_query(None, cx);
                             }
                             _ => {}
@@ -130,6 +131,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                 editor: editor.downgrade(),
                 search_input,
                 replace_input,
+                query: gpui::SharedString::default(),
                 session: gpui_base::input::SearchSession::default(),
                 input_width: Pixels::ZERO,
                 _subscriptions,
@@ -155,17 +157,17 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
 
         self.search_input.update(cx, |this, cx| {
             if selected_text.len() > 0 {
-                this.set_value(selected_text.to_string(), window, cx);
+                self.query = selected_text.to_string().into();
+                this.set_value(self.query.clone(), window, cx);
             }
             this.select_all(window, cx);
         });
 
-        // The `set_value` does not emit `InputEvent::Change`, so update the query
-        // here to match the value of the search input.
+        // The `set_value` does not emit `InputEvent::Change`, so update the query here.
         self.update_search_query(visible_range_offset, cx);
     }
 
-    /// Update the matcher by the value of the search input.
+    /// Update the matcher by the panel's query.
     ///
     /// The `visible_range_offset` is to select the nearest match of the visible range,
     /// it is passed in, because the editor may be borrowed by the caller.
@@ -174,7 +176,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         visible_range_offset: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) {
-        let query = self.search_input.read(cx).value();
+        let query = self.query.clone();
         let editor = self.editor.clone();
         let _ = editor.update(cx, |state, cx| {
             state.set_search_query(query.clone(), self.session.case_insensitive, cx);

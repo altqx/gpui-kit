@@ -19,11 +19,11 @@ use std::{
 };
 
 use gpui::{
-    AnyTooltip, App, BorderStyle, Bounds, ClickEvent, CursorStyle, Edges, Element, ElementId,
+    AnyTooltip, App, BorderStyle, Bounds, CursorStyle, Edges, Element, ElementId,
     ForegroundExecutor, Global, GlobalElementId, Half, HighlightStyle, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, LayoutId, MouseButton, MouseClickEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyleRefinement, StyledText, Task,
-    TextAlign, TextLayout, TextRun, TextStyle, Window, point, px, size,
+    Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, StyleRefinement, StyledText, Task, TextAlign, TextLayout, TextRun,
+    TextStyle, Window, point, px, size,
 };
 
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
     text::range_highlight::RevealAt,
     text::selection::word_range_at,
     text::state::LineSpan,
-    text::text_view::{LinkClickHandlerFn, handle_link_click},
+    text::text_view::{LinkClickHandlerFn, handle_link_click, link_click, track_link_press},
     text_selection::{SelectionLayout, project_selection_lines, rows_extent_for_lines},
 };
 
@@ -448,6 +448,7 @@ pub(crate) struct InlineState {
     /// text view gives hovered links a color of their own. Written where the
     /// pointer is read (paint and mouse moves) and read by the next layout.
     pub(super) hovered_link: Option<(Range<usize>, Hsla)>,
+    pub(super) hover_painted: bool,
 }
 
 impl PartialEq for InlineState {
@@ -658,12 +659,14 @@ struct PaintedSelectionLayout {
     lines: smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
+    align: TextAlign,
     len: usize,
 }
 
 impl PaintedSelectionLayout {
-    fn new(layout: &TextLayout) -> Self {
+    fn new(layout: &TextLayout, align: TextAlign) -> Self {
         Self {
+            align,
             lines: layout.line_layouts(),
             bounds: layout.bounds(),
             line_height: layout.line_height(),
@@ -687,6 +690,9 @@ impl caret::PaintedLines for PaintedSelectionLayout {
     }
     fn line_height(&self) -> Pixels {
         self.line_height
+    }
+    fn align(&self) -> TextAlign {
+        self.align
     }
     fn text_len(&self) -> usize {
         self.len
@@ -798,7 +804,7 @@ impl Inline {
     /// Editor seam (design D3): report this leaf's layout and take the
     /// editor's backgrounds. Inert unless the state carries an editor key
     /// and an editor sink is installed.
-    fn report_to_editor(&mut self) {
+    fn report_to_editor(&mut self, align: TextAlign) {
         // The sink (a thread-local read) is checked first: outside an
         // editor's prepaint no lock is taken.
         let Some(sink) = super::editor_seam::current() else {
@@ -822,7 +828,7 @@ impl Inline {
         let Some(key) = self.state.lock().ok().and_then(|state| state.editor_key) else {
             return;
         };
-        sink.report(key, self.styled_text.layout());
+        sink.report(key, self.styled_text.layout(), align);
         self.range_backgrounds.extend(sink.backgrounds(key));
     }
 
@@ -945,6 +951,12 @@ impl Inline {
     ) -> Self {
         self.selection_source = Some((state, range));
         self
+    }
+
+    fn text_align(&self, window: &Window) -> TextAlign {
+        self.text_style
+            .as_ref()
+            .map_or_else(|| window.text_style().text_align, |style| style.text_align)
     }
 
     /// Paint `backgrounds` behind the text. They are not part of the text
@@ -1118,6 +1130,7 @@ impl Inline {
     fn layout_selections(
         &self,
         text_layout: &TextLayout,
+        align: TextAlign,
         bounds: &Bounds<Pixels>,
         cx: &mut App,
     ) -> (bool, bool, Option<Selection>) {
@@ -1187,7 +1200,7 @@ impl Inline {
             true,
             project_selection(
                 &self.text,
-                text_layout,
+                &PaintedSelectionLayout::new(text_layout, align),
                 self.selection_bounds,
                 selection_start,
                 selection_end,
@@ -1223,26 +1236,19 @@ impl Inline {
         let mut row_ix = 0;
         let mut y = origin.y;
         for line in lines {
-            let layout = &line.unwrapped_layout;
-            let mut row_start = 0;
-            let row_ends = line
-                .wrap_boundaries
-                .iter()
-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
-                .chain([line.len()]);
-            for row_end in row_ends {
-                let mut width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
+            for row in 0..=line.wrap_boundaries.len() {
+                let (left, mut width) =
+                    line_row_extent(line, row, text_layout.align, text_layout.bounds.size.width);
                 row_ix += 1;
                 if row_ix < row_count {
                     width += line_height.half();
                 }
-                let bounds = Bounds::new(point(origin.x, y), size(width, line_height))
+                let bounds = Bounds::new(point(origin.x + left, y), size(width, line_height))
                     .intersect(&mask_bounds);
                 if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                     line_bounds.push(bounds);
                 }
                 y += line_height;
-                row_start = row_end;
             }
         }
         line_bounds
@@ -1372,7 +1378,7 @@ impl Element for Inline {
         let bounds = Bounds::new(self.paint_origin.unwrap_or(bounds.origin), bounds.size);
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
-        self.report_to_editor();
+        self.report_to_editor(self.text_align(window));
 
         // Report this element's laid-out extent so an ancestor TextView with
         // `max_lines` can snap its clip to a whole-line boundary. The state
@@ -1392,6 +1398,9 @@ impl Element for Inline {
         }
 
         self.request_reveal(window);
+        if let Ok(mut state) = self.state.lock() {
+            state.hover_painted = false;
+        }
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.prepaint_link_tooltip(&hitbox, window, cx);
@@ -1429,8 +1438,9 @@ impl Element for Inline {
         _ = text_layout.paint_background(window, cx);
 
         // layout selections
+        let align = self.text_align(window);
         let (is_selectable, is_selection, selection) =
-            self.layout_selections(&text_layout, &bounds, cx);
+            self.layout_selections(&text_layout, align, &bounds, cx);
 
         let Ok(mut state) = self.state.lock() else {
             _ = text_layout.paint_foreground(window, cx);
@@ -1461,8 +1471,8 @@ impl Element for Inline {
         // is: under GPUI's retained views, reading it makes the text depend on
         // every pointer move, so a transcript of markdown would be drawn again
         // whenever the pointer moved anywhere.
-        let hovered_link = hitbox
-            .is_hovered(window)
+        let shown = window.content_mask().bounds;
+        let hovered_link = (hitbox.is_hovered(window) && shown.contains(&window.mouse_position()))
             .then(|| {
                 Self::link_range_for_position(&text_layout, &self.links, window.mouse_position())
             })
@@ -1484,8 +1494,22 @@ impl Element for Inline {
         };
         // `state` is already locked for this paint; locking `self.state`
         // again here would deadlock.
-        if state.set_hovered_link(hovered_link.clone().zip(link_hover)) {
-            cx.notify(current_view);
+        if let Some(hovered) = hovered_link.clone().zip(link_hover) {
+            state.hover_painted = true;
+            if state.set_hovered_link(Some(hovered)) {
+                cx.notify(current_view);
+                window.request_animation_frame();
+            }
+        } else if state.hovered_link.is_some() {
+            let state = self.state.clone();
+            window.defer(cx, move |_, cx| {
+                let cleared = state
+                    .lock()
+                    .is_ok_and(|mut state| !state.hover_painted && state.set_hovered_link(None));
+                if cleared {
+                    cx.notify(current_view);
+                }
+            });
         }
 
         if self.link_tooltip
@@ -1552,7 +1576,7 @@ impl Element for Inline {
                     .selection_adapter
                     .records_hit_test())
         {
-            let copy_layout = PaintedSelectionLayout::new(&text_layout);
+            let copy_layout = PaintedSelectionLayout::new(&text_layout, align);
             let adapter = &text_view_state.read(cx).selection_adapter;
             if is_selectable {
                 let mask_bounds = window.content_mask().bounds;
@@ -1695,7 +1719,7 @@ impl Element for Inline {
                     if !phase.bubble() {
                         return;
                     }
-                    if !hitbox.is_hovered(window) {
+                    if !hitbox.is_hovered(window) || !shown.contains(&event.position) {
                         let unstyled = Self::set_hovered_link(&state, None);
                         if (link_tooltip && hovered_link.take().is_some()) || unstyled {
                             cx.notify(current_view);
@@ -1714,6 +1738,18 @@ impl Element for Inline {
             });
         }
 
+        if !self.links.is_empty() {
+            let links = self.links.clone();
+            let text_layout = text_layout.clone();
+            track_link_press(
+                hitbox.clone(),
+                move |position| {
+                    Self::link_for_position(&text_layout, &links, position).map(|link| link.url)
+                },
+                window,
+            );
+        }
+
         if !is_selection {
             // click to open link
             window.on_mouse_event({
@@ -1724,7 +1760,10 @@ impl Element for Inline {
                 let link_click_handler = self.link_click_handler.clone();
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                    if !phase.bubble()
+                        || !hitbox.is_hovered(window)
+                        || !shown.contains(&event.position)
+                    {
                         return;
                     }
                     if text_view_state
@@ -1736,6 +1775,7 @@ impl Element for Inline {
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
+                        && let Some(click) = link_click(&link.url, event)
                     {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();
@@ -1746,16 +1786,6 @@ impl Element for Inline {
                         {
                             return;
                         }
-                        let click = ClickEvent::Mouse(MouseClickEvent {
-                            down: MouseDownEvent {
-                                button: event.button,
-                                position: event.position,
-                                modifiers: event.modifiers,
-                                click_count: event.click_count,
-                                first_mouse: false,
-                            },
-                            up: event.clone(),
-                        });
                         handle_link_click(&link_click_handler, link.url, click, window, cx);
                     }
                 }
@@ -1867,6 +1897,30 @@ pub(super) fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pix
     }
 }
 
+pub(crate) fn line_row_extent(
+    line: &gpui::WrappedLineLayout,
+    row: usize,
+    align: TextAlign,
+    align_width: Pixels,
+) -> (Pixels, Pixels) {
+    let shaped = &line.unwrapped_layout;
+    let boundary_x = |boundary: &gpui::WrapBoundary| {
+        shaped.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+            .position
+            .x
+    };
+    let start = row
+        .checked_sub(1)
+        .and_then(|previous| line.wrap_boundaries.get(previous))
+        .map_or(Pixels::ZERO, boundary_x);
+    let end = line
+        .wrap_boundaries
+        .get(row)
+        .map_or(shaped.width, boundary_x);
+    let width = end - start;
+    (aligned_row_left(align, align_width, width), width)
+}
+
 /// The boxes behind the text of `range`, as a row and the horizontal extent
 /// on it, from `glyphs` sorted by the text they draw: every glyph drawing
 /// some of that text, joined where they touch on a row.
@@ -1941,9 +1995,12 @@ trait SelectionGeometry {
     fn len(&self) -> usize;
     fn origin(&self) -> Point<Pixels>;
     fn line_height(&self) -> Pixels;
+    fn align(&self) -> TextAlign;
+    fn width(&self) -> Pixels;
     fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R;
 }
 
+#[cfg(test)]
 impl SelectionGeometry for TextLayout {
     fn len(&self) -> usize {
         TextLayout::len(self)
@@ -1953,6 +2010,12 @@ impl SelectionGeometry for TextLayout {
     }
     fn line_height(&self) -> Pixels {
         TextLayout::line_height(self)
+    }
+    fn align(&self) -> TextAlign {
+        TextAlign::Left
+    }
+    fn width(&self) -> Pixels {
+        TextLayout::bounds(self).size.width
     }
     fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
         let lines = TextLayout::line_layouts(self);
@@ -1969,6 +2032,12 @@ impl SelectionGeometry for PaintedSelectionLayout {
     }
     fn line_height(&self) -> Pixels {
         self.line_height
+    }
+    fn align(&self) -> TextAlign {
+        self.align
+    }
+    fn width(&self) -> Pixels {
+        self.bounds.size.width
     }
     fn with_lines<R>(&self, f: impl FnOnce(&[Arc<gpui::WrappedLineLayout>]) -> R) -> R {
         f(&self.lines)
@@ -1993,6 +2062,8 @@ fn project_selection(
                     len: text_layout.len(),
                     origin: text_layout.origin(),
                     line_height: text_layout.line_height(),
+                    align: text_layout.align(),
+                    align_width: text_layout.width(),
                     selection_bounds,
                 },
                 selection_start,
@@ -2235,7 +2306,7 @@ mod line_bounds_tests {
                     );
                     element.prepaint_at(origin, window, cx);
                     let line_height = layout.line_height();
-                    let painted_layout = PaintedSelectionLayout::new(&layout);
+                    let painted_layout = PaintedSelectionLayout::new(&layout, TextAlign::Left);
                     for mask in [mask, clipped] {
                         let expected = by_character(text, &layout, line_height, mask);
                         let actual = Inline::text_line_bounds(&painted_layout, line_height, mask);
@@ -2340,7 +2411,7 @@ mod row_selection_tests {
                         cx,
                     );
                     element.prepaint_at(origin, window, cx);
-                    let painted = PaintedSelectionLayout::new(&layout);
+                    let painted = PaintedSelectionLayout::new(&layout, TextAlign::Left);
                     let line_height = layout.line_height();
                     for (row, range) in rows(&layout).into_iter().enumerate() {
                         let y = origin.y + line_height * (row as f32 + 0.5);
@@ -2476,7 +2547,7 @@ mod row_selection_tests {
                         cx,
                     );
                     element.prepaint_at(origin, window, cx);
-                    let painted = PaintedSelectionLayout::new(&layout);
+                    let painted = PaintedSelectionLayout::new(&layout, TextAlign::Left);
                     let line_height = layout.line_height();
                     let row_count = rows(&layout).len().max(1);
                     let fixed_bounds = Bounds::new(

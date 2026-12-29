@@ -201,6 +201,11 @@ impl Icon {
         &self.source
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn color(&self) -> Option<Hsla> {
+        self.text_color
+    }
+
     /// Whether `other` takes up exactly the same space as this icon. The
     /// source, color and transformation change only what it paints.
     pub(crate) fn same_layout(&self, other: &Self) -> bool {

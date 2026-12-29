@@ -96,7 +96,7 @@ impl LiquidSurfaces {
         {
             Some(ix) => ix,
             None => {
-                self.0.push(LiquidSurface::new());
+                self.0.push(LiquidSurface::joining(meter));
                 self.0.len() - 1
             }
         };
@@ -155,6 +155,13 @@ impl LiquidSurface {
             sounding: false,
             previous: 0.,
             seed: 0x9e37_79b9,
+        }
+    }
+
+    fn joining(meter: &LevelMeter) -> Self {
+        Self {
+            seen: meter.recorded(),
+            ..Self::new()
         }
     }
 
@@ -377,7 +384,10 @@ mod tests {
     fn waveforms_of_different_widths_keep_their_own_surfaces() {
         let meter = loud_meter(4);
         let mut surfaces = LiquidSurfaces::default();
-        let (mut narrow, mut wide) = (LiquidSurface::new(), LiquidSurface::new());
+        let (mut narrow, mut wide) = (
+            LiquidSurface::joining(&meter),
+            LiquidSurface::joining(&meter),
+        );
         let mut now = Instant::now();
         for _ in 0..60 {
             now += Duration::from_secs_f32(1. / 60.);

@@ -190,7 +190,7 @@ impl RenderOnce for Tab {
             })
             .aria_selected(self.selected)
             .when_some(self.position_in_set, |this, position| {
-                this.aria_position_in_set(position)
+                this.aria_position_in_set(position.saturating_sub(1))
             })
             .when_some(self.size_of_set, |this, size| this.aria_size_of_set(size))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -359,7 +359,9 @@ impl Element for TabListScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stops(&self.registry.borrow(), self.tab_stop, window, cx);
+        if sync_tab_stops(&self.registry.borrow(), self.tab_stop, window, cx) {
+            window.request_animation_frame();
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -380,7 +382,7 @@ impl Element for TabListScope {
 /// Make exactly one enabled tab the list's tab stop: the focused tab while
 /// the list has focus, otherwise the selected tab, otherwise the first.
 /// A list that is not a tab stop leaves every tab out of the `Tab` order.
-fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &mut Window, cx: &mut App) {
+fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &Window, cx: &mut App) -> bool {
     let enabled = |entry: &&TabEntry| !entry.disabled;
     let stop = tab_stop
         .then(|| {
@@ -404,10 +406,7 @@ fn sync_tab_stops(entries: &[TabEntry], tab_stop: bool, window: &mut Window, cx:
             }
         });
     }
-    // Tabs pick up their new flag when they next render.
-    if changed {
-        window.refresh();
-    }
+    changed
 }
 
 enum Step {
@@ -475,7 +474,9 @@ fn handle_key_down(
     };
 
     window.focus(&target, cx);
-    sync_tab_stops(&registry.borrow(), tab_stop, window, cx);
+    if sync_tab_stops(&registry.borrow(), tab_stop, window, cx) {
+        window.refresh();
+    }
     cx.stop_propagation();
 }
 

@@ -170,6 +170,8 @@ pub struct Theme {
     pub highlight_theme: Arc<HighlightTheme>,
     pub light_theme: Rc<ThemeConfig>,
     pub dark_theme: Rc<ThemeConfig>,
+    #[serde(skip)]
+    applied_config: Option<Rc<ThemeConfig>>,
 
     pub mode: ThemeMode,
     /// The font family for the application, default is `.SystemUIFont`.
@@ -320,8 +322,7 @@ impl Theme {
         let colors_before = theme.colors;
         let tokens_before = theme.tokens;
         let mode_before = theme.mode;
-        let light_before = theme.light_theme.clone();
-        let dark_before = theme.dark_theme.clone();
+        theme.applied_config = None;
         let fonts_before = (theme.font_family.clone(), theme.mono_font_family.clone());
 
         let result = edit(theme);
@@ -330,18 +331,16 @@ impl Theme {
             .tokens
             .reconcile(&mut theme.colors, &colors_before, &tokens_before);
         let mode_changed = theme.mode != mode_before;
-        let (config, config_before) = if theme.mode.is_dark() {
-            (&theme.dark_theme, &dark_before)
+        let config = if theme.mode.is_dark() {
+            theme.dark_theme.clone()
         } else {
-            (&theme.light_theme, &light_before)
+            theme.light_theme.clone()
         };
-        // `apply_config` registers the file it applies and switches to its
-        // mode, so a mode change that arrives with a newly registered config
-        // has already loaded it. Loading it again would put the file's radius,
-        // fonts and colors back over whatever the closure edited after it.
-        let installed_by_edit = mode_changed && !Rc::ptr_eq(config, config_before);
-        if (mode_changed || reload_mode) && !installed_by_edit {
-            let config = config.clone();
+        let applied_by_edit = theme
+            .applied_config
+            .take()
+            .is_some_and(|applied| Rc::ptr_eq(&applied, &config));
+        if (mode_changed || reload_mode) && !applied_by_edit {
             theme.apply_config(&config);
         }
         let fonts_changed =
@@ -657,6 +656,7 @@ impl Theme {
         self.border = colors.border;
         self.input = colors.input;
         self.ring = colors.ring;
+        self.selection = colors.selection;
 
         self.tokens.background = colors.background.into();
         self.tokens.popover = colors.surface.into();
@@ -665,6 +665,7 @@ impl Theme {
         self.tokens.muted = colors.muted.into();
         self.tokens.accent = colors.accent.into();
         self.tokens.danger = colors.destructive.into();
+        self.tokens.selection = colors.selection.into();
 
         self.radius = tokens.radius.md;
         self.radius_lg = tokens.radius.lg;
@@ -726,6 +727,7 @@ mod semantic_token_tests {
         let mut tokens = theme.semantic_tokens();
         tokens.colors.primary = Hsla::default().alpha(0.25);
         tokens.colors.destructive = Hsla::default().alpha(0.75);
+        tokens.colors.selection = Hsla::default().alpha(0.5);
         tokens.radius.md = px(10.);
 
         theme.apply_semantic_tokens(&tokens);
@@ -733,6 +735,8 @@ mod semantic_token_tests {
         assert_eq!(theme.primary, tokens.colors.primary);
         assert_eq!(theme.tokens.primary.color, tokens.colors.primary);
         assert_eq!(theme.danger, tokens.colors.destructive);
+        assert_eq!(theme.semantic_tokens().colors, tokens.colors);
+        assert_eq!(theme.tokens.selection.color, tokens.colors.selection);
         assert_eq!(theme.radius, px(10.));
         assert_eq!(theme.button_primary, component_color);
     }
@@ -820,6 +824,7 @@ impl From<&ThemeColor> for Theme {
             tokens: ThemeTokens::from(colors),
             light_theme: Rc::new(ThemeConfig::default()),
             dark_theme: Rc::new(ThemeConfig::default()),
+            applied_config: None,
             highlight_theme: HighlightTheme::default_light(),
             sheet: SheetSettings::default(),
             motion: MotionTokens::default(),
@@ -1045,6 +1050,31 @@ mod update_tests {
             assert_eq!(theme.primary, red);
             assert_eq!(theme.tokens.primary, red.into());
             assert_eq!(gpui_base::Theme::global(cx).tokens.colors.primary, red);
+        });
+    }
+
+    #[gpui::test]
+    fn registering_a_config_while_switching_mode_loads_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            let config: ThemeConfig = serde_json::from_value(serde_json::json!({
+                "name": "Rounded Dark",
+                "mode": "dark",
+                "radius": 12,
+                "colors": { "primary.background": "#4F46E5" }
+            }))
+            .unwrap();
+            let config = Rc::new(config);
+
+            Theme::update(cx, |theme| {
+                theme.dark_theme = config.clone();
+                theme.mode = ThemeMode::Dark;
+            });
+
+            let theme = Theme::global(cx);
+            assert!(Rc::ptr_eq(&theme.dark_theme, &config));
+            assert_eq!(theme.radius, px(12.));
+            assert_eq!(theme.primary, crate::try_parse_color("#4F46E5").unwrap());
         });
     }
 

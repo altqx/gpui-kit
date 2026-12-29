@@ -454,11 +454,11 @@ pub(super) fn caret_bounds(
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
+    use std::{ops::Range, sync::Arc};
 
     use gpui::{
         AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Point,
-        Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
+        Render, Styled as _, TestAppContext, TestDispatcher, VisualTestContext, Window, div,
         prelude::FluentBuilder as _, px,
     };
 
@@ -466,6 +466,7 @@ mod tests {
         CaretAffinity::{self, Downstream, Upstream},
         MarkdownNode, TextView, TextViewState,
         markdown_ext::TestInlinePlugin,
+        test_fonts::WideMonoTextSystem,
     };
 
     struct Root {
@@ -677,6 +678,48 @@ mod tests {
                 Some((atom.end, Upstream, Some(atom)))
             );
         }
+    }
+
+    #[gpui::test]
+    fn carets_and_hits_follow_centered_text(cx: &mut TestAppContext) {
+        let markdown = "<div align=\"center\">\n\nshort text\n\n</div>";
+        let (_, state, cx) = setup(markdown, px(400.), cx);
+        let text = find(markdown, "short text");
+        let start = caret(&state, text.start, Downstream, cx).unwrap();
+        let end = caret(&state, text.end, Upstream, cx).unwrap();
+        assert!(start.left() > px(50.), "{start:?}");
+        assert!(
+            (start.left() + end.left() - px(400.)).abs() < px(1.),
+            "{start:?} {end:?}"
+        );
+
+        let y = start.center().y;
+        let first = hit(&state, gpui::point(start.left() + px(1.), y), cx);
+        assert_eq!(first, Some((text.start, Downstream, None)));
+        let last = hit(&state, gpui::point(end.left() - px(1.), y), cx);
+        assert_eq!(last.map(|(offset, ..)| offset), Some(text.end));
+    }
+
+    #[test]
+    fn carets_and_hits_follow_right_to_left_text() {
+        let mut cx = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(WideMonoTextSystem),
+        );
+        let markdown = "אבג";
+        let (_, state, cx) = setup(markdown, px(400.), &mut cx);
+        let [first, second, end] = [(0, Downstream), (2, Downstream), (6, Upstream)]
+            .map(|(offset, affinity)| caret(&state, offset, affinity, cx).unwrap());
+        let letter = first.left() - second.left();
+        assert!(letter > px(0.), "{first:?} {second:?}");
+        assert!(
+            (first.left() - end.left() - letter * 3.).abs() < px(0.01),
+            "{first:?} {end:?}"
+        );
+
+        let at = gpui::point(first.left() - px(1.), first.center().y);
+        assert_eq!(hit(&state, at, cx), Some((0, Downstream, None)));
     }
 
     #[gpui::test]

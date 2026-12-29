@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+    StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::civil::Time;
 
@@ -299,6 +299,11 @@ impl SegmentEditor {
     }
 }
 
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
 /// Retained editing behavior for a segmented time field.
 ///
 /// The field is one Tab stop. Inside it, one segment is selected at a time:
@@ -313,13 +318,19 @@ impl SegmentEditor {
 pub struct TimeFieldState {
     focus_handle: FocusHandle,
     editor: SegmentEditor,
+    _blur: Subscription,
 }
 
 impl TimeFieldState {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let blur = cx.on_blur(&focus_handle, window, |state, _, _| {
+            state.editor.pending_digit = None;
+        });
         Self {
-            focus_handle: cx.focus_handle().tab_stop(true),
+            focus_handle,
             editor: SegmentEditor::new(),
+            _blur: blur,
         }
     }
 
@@ -427,10 +438,12 @@ impl TimeFieldState {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() || keystroke.key.chars().count() != 1 {
+        if keystroke.modifiers.modified() {
             return;
         }
-        let Some(ch) = keystroke.key.chars().next() else {
+        let Some(ch) =
+            single_char(&keystroke.key).or_else(|| single_char(keystroke.key_char.as_deref()?))
+        else {
             return;
         };
         let edit: Box<dyn FnOnce(&mut SegmentEditor) -> bool> = match ch {
@@ -806,6 +819,57 @@ mod tests {
         editor.step(1);
         assert_eq!(editor.time, hms(0, 0, 0));
         assert!(!editor.input_digit(1), "digits do not edit the period");
+    }
+
+    #[gpui::test]
+    fn number_pad_digits_type_and_a_half_typed_segment_ends_on_blur(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Keystroke};
+
+        struct Fields {
+            time: Entity<TimeFieldState>,
+            other: FocusHandle,
+        }
+
+        impl Render for Fields {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(TimeField::new("time", &self.time))
+                    .child(div().track_focus(&self.other))
+            }
+        }
+
+        cx.update(crate::init);
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            time: cx.new(|cx| TimeFieldState::new(window, cx)),
+            other: cx.focus_handle(),
+        });
+        cx.update(|window, _| window.activate_window());
+        let (time, other) =
+            fields.read_with(cx, |fields, _| (fields.time.clone(), fields.other.clone()));
+        let type_digits = |digits: &str, cx: &mut gpui::VisualTestContext| {
+            time.update_in(cx, |time, window, cx| time.focus(window, cx));
+            cx.run_until_parked();
+            for digit in digits.chars() {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: format!("numpad{digit}"),
+                        key_char: Some(digit.to_string()),
+                        ..Default::default()
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                    numpad: true,
+                });
+            }
+        };
+
+        type_digits("093", cx);
+        assert_eq!(time.read_with(cx, |time, _| time.time()), hms(9, 3, 0));
+
+        cx.update(|window, cx| other.focus(window, cx));
+        cx.run_until_parked();
+        type_digits("5", cx);
+        assert_eq!(time.read_with(cx, |time, _| time.time()), hms(9, 5, 0));
     }
 
     #[gpui::test]

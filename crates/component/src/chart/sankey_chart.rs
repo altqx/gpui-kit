@@ -4,8 +4,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, ElementId, Hsla, IntoElement, Pixels, Point, SharedString,
-    TextAlign, Window, fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, Corners, ElementId, Font, Hsla, IntoElement, Pixels, Point,
+    SharedString, TextAlign, Window, fill, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder, px,
 };
 use gpui_component_macros::IntoPlot;
 
@@ -412,9 +413,16 @@ impl<T> SankeyChart<T> {
     }
 
     /// The key a placement is reused under: everything that shapes it, which is
-    /// the bounds size, the graph, the placement settings and the label lines.
-    fn frame_key(&self, bounds: Bounds<Pixels>, node_labels: &[Vec<SankeyLabel>]) -> u64 {
+    /// the bounds size, the graph, the placement settings, the label lines and
+    /// the font they are measured in.
+    fn frame_key(
+        &self,
+        bounds: Bounds<Pixels>,
+        node_labels: &[Vec<SankeyLabel>],
+        font: &Font,
+    ) -> u64 {
         let mut hasher = DefaultHasher::new();
+        font.hash(&mut hasher);
         bounds.size.width.as_f32().to_bits().hash(&mut hasher);
         bounds.size.height.as_f32().to_bits().hash(&mut hasher);
         self.nodes.len().hash(&mut hasher);
@@ -558,7 +566,7 @@ impl<T> Plot for SankeyChart<T> {
 
         let node_labels = self.node_labels(cx);
 
-        let key = self.frame_key(bounds, &node_labels);
+        let key = self.frame_key(bounds, &node_labels, &window.text_style().font());
         let cache = window.use_keyed_state("sankey-frame", cx, |_, _| SankeyFrameCache::default());
         let cached = cache.read(cx);
         self.frame = if cached.key == Some(key) {

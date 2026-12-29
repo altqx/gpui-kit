@@ -136,7 +136,7 @@ impl Label {
         if let Some(matched) = &self.highlights_text {
             let matched_str = matched.as_str();
             if !matched_str.is_empty() {
-                let search_lower = matched_str.to_lowercase();
+                let (search_lower, _) = lowercase_with_offsets(matched_str);
                 let (full_text_lower, offsets) = lowercase_with_offsets(full_text);
 
                 if matched.is_prefix() {
@@ -374,6 +374,15 @@ mod tests {
         let text = "İİ";
         let label = Label::new(text).highlights("İ");
         assert_eq!(label.highlight_ranges(text), vec![0..2, 2..4]);
+
+        let text = "ΟΔΟΣ";
+        for highlights in [
+            HighlightsMatch::Full(text.into()),
+            HighlightsMatch::Prefix(text.into()),
+        ] {
+            let label = Label::new(text).highlights(highlights);
+            assert_eq!(label.highlight_ranges(text), vec![0..text.len()]);
+        }
     }
 
     struct MaskedLabels;

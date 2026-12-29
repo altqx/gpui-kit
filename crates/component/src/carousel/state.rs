@@ -385,6 +385,10 @@ impl CarouselState {
         self.update_loop_layout();
     }
 
+    pub(super) fn needs_geometry(&self, item_count: usize) -> bool {
+        self.geometry.items.len() != item_count || self.is_loop_layout_transitioning()
+    }
+
     /// Returns the runway reserved on both sides of the real item cycle.
     pub(super) fn loop_runway(&self) -> Option<Pixels> {
         self.loop_layout.map(|layout| layout.cycle_extent)

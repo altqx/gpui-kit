@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div,
+    Action, App, ClickEvent, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
 };
 use smallvec::SmallVec;
 
@@ -97,6 +97,22 @@ impl RenderOnce for AlertDialogTrigger {
     }
 }
 
+fn dispatching_part(
+    id: &'static str,
+    action: impl Action,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let anchor = window
+        .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    div()
+        .id(id)
+        .child(div().absolute().size_0().track_focus(&anchor))
+        .on_click(move |_, window, cx| anchor.dispatch_action(&action, window, cx))
+}
+
 macro_rules! alert_close_part {
     ($name:ident, $id:literal) => {
         #[derive(IntoElement)]
@@ -128,12 +144,8 @@ macro_rules! alert_close_part {
             }
         }
         impl RenderOnce for $name {
-            fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-                div()
-                    .id($id)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::Cancel), cx)
-                    })
+            fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+                dispatching_part($id, crate::actions::Cancel, window, cx)
                     .children(self.children)
                     .refine_style(&self.style)
             }
@@ -178,12 +190,9 @@ impl Styled for AlertDialogAction {
 }
 
 impl RenderOnce for AlertDialogAction {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .id("alert-dialog-action")
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::actions::Confirm { secondary: false }), cx)
-            })
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let confirm = crate::actions::Confirm { secondary: false };
+        dispatching_part("alert-dialog-action", confirm, window, cx)
             .children(self.children)
             .refine_style(&self.style)
     }
@@ -331,6 +340,56 @@ mod tests {
         cx.simulate_click(point(px(20.), px(20.)), Default::default());
 
         assert!(!close_requested.get());
+    }
+
+    #[gpui::test]
+    fn parts_reach_the_dialog_when_focus_is_outside_it(cx: &mut gpui::TestAppContext) {
+        struct OutsideFocus {
+            outside: FocusHandle,
+            handle: DialogHandle,
+            part: &'static str,
+        }
+        impl Render for OutsideFocus {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let part = match self.part {
+                    "close" => AlertDialogClose::new().size(px(100.)).into_any_element(),
+                    "cancel" => AlertDialogCancel::new().size(px(100.)).into_any_element(),
+                    _ => AlertDialogAction::new().size(px(100.)).into_any_element(),
+                };
+                div()
+                    .size_full()
+                    .child(div().id("outside").track_focus(&self.outside).size(px(10.)))
+                    .child(AlertDialog::new(cx).handle(self.handle.clone()).popup(part))
+            }
+        }
+
+        cx.update(crate::init);
+        for part in ["close", "cancel", "action"] {
+            let handle = DialogHandle::new(true);
+            let (view, cx) = cx.add_window_view({
+                let handle = handle.clone();
+                move |_, cx| OutsideFocus {
+                    outside: cx.focus_handle(),
+                    handle,
+                    part,
+                }
+            });
+            let center = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewport = window.viewport_size();
+                point(viewport.width / 2., viewport.height / 2.)
+            });
+
+            cx.simulate_mouse_down(center, MouseButton::Left, Default::default());
+            cx.update(|window, cx| {
+                view.read(cx).outside.clone().focus(window, cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_mouse_up(center, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+
+            assert!(!handle.is_open(), "{part}");
+        }
     }
 
     /// The host centers its popup by default; styling the alert dialog

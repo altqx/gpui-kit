@@ -68,6 +68,40 @@ fn the_whole_patch_keeps_its_height_after_the_first_layout(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_larger_code_font_resizes_the_rows_not_rendered_since(cx: &mut TestAppContext) {
+    let (state, cx) = long_patch(cx);
+    let position = DiffLinePosition::new("long.txt", DiffSide::Modified, 150);
+    state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let extent = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let list = state.read(cx).list();
+            (
+                list.max_offset_for_scrollbar().y + list.viewport_bounds().size.height,
+                list.logical_scroll_top().item_ix,
+            )
+        })
+    };
+    let (height, top) = extent(cx);
+
+    cx.update(|window, cx| {
+        crate::Theme::global_mut(cx).mono_font_size *= 2.;
+        window.refresh();
+    });
+    for _ in 0..2 {
+        draw(cx);
+    }
+    let (doubled, top_after) = extent(cx);
+    assert!(
+        doubled > height * 1.9,
+        "rows cover {doubled:?} after {height:?}"
+    );
+    assert_eq!(top_after, top);
+}
+
+#[gpui::test]
 fn the_wheel_scrolls_past_the_rows_rendered_so_far(cx: &mut TestAppContext) {
     let (state, cx) = long_patch(cx);
     for _ in 0..50 {

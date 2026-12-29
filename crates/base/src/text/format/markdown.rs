@@ -89,7 +89,9 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
-    flatten_unclaimed_math(&mut root, source, &prose, cx);
+    let mut references = Vec::new();
+    collect_reference_definitions(&root, &mut references);
+    flatten_unclaimed_math(&mut root, source, &prose, &references, cx);
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -102,7 +104,13 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 /// markup, splice the result into its parent with positions shifted back into
 /// the document. Plain prose keeps the literal node, whose atomic source
 /// mapping the selection tests rely on.
-fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions, cx: &NodeContext) {
+fn flatten_unclaimed_math(
+    node: &mut Node,
+    source: &str,
+    options: &ParseOptions,
+    references: &[ReferenceDefinition],
+    cx: &NodeContext,
+) {
     let Some(children) = node.children_mut() else {
         return;
     };
@@ -118,7 +126,7 @@ fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions,
                 {
                     None
                 } else {
-                    reparse_as_prose(&children[ix], source, options)
+                    reparse_as_prose(&children[ix], source, options, references)
                 }
             }
             _ => None,
@@ -129,23 +137,72 @@ fn flatten_unclaimed_math(node: &mut Node, source: &str, options: &ParseOptions,
             ix += count;
             continue;
         }
-        flatten_unclaimed_math(&mut children[ix], source, options, cx);
+        flatten_unclaimed_math(&mut children[ix], source, options, references, cx);
         ix += 1;
     }
 }
 
-fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option<Vec<Node>> {
+struct ReferenceDefinition {
+    needle: String,
+    markdown: String,
+}
+
+fn collect_reference_definitions(node: &Node, references: &mut Vec<ReferenceDefinition>) {
+    match node {
+        Node::Definition(definition) => references.push(ReferenceDefinition {
+            needle: definition.identifier.replace(' ', ""),
+            markdown: format!("\n\n[ {}]: #", definition.identifier),
+        }),
+        Node::FootnoteDefinition(definition) => references.push(ReferenceDefinition {
+            needle: definition.identifier.clone(),
+            markdown: format!("\n\n[^{}]: #", definition.identifier),
+        }),
+        _ => {}
+    }
+    for child in node.children().into_iter().flatten() {
+        collect_reference_definitions(child, references);
+    }
+}
+
+fn with_reference_definitions(literal: &str, references: &[ReferenceDefinition]) -> String {
+    let mut text = literal.to_string();
+    if references.is_empty() || !literal.contains('[') {
+        return text;
+    }
+    let folded = literal.to_lowercase().to_uppercase().to_lowercase();
+    let folded = folded.split_ascii_whitespace().collect::<String>();
+    for reference in references {
+        if folded.contains(&reference.needle) {
+            text.push_str(&reference.markdown);
+        }
+    }
+    text
+}
+
+fn reparse_as_prose(
+    node: &Node,
+    source: &str,
+    options: &ParseOptions,
+    references: &[ReferenceDefinition],
+) -> Option<Vec<Node>> {
     let position = node.position()?.clone();
     let literal = source.get(position.start.offset..position.end.offset)?;
     if !may_hold_inline_markup(literal) {
         return None;
     }
-    let Some(Ok(Node::Root(mut root))) = to_mdast(literal, options) else {
+    let text = with_reference_definitions(literal, references);
+    let Some(Ok(Node::Root(mut root))) = to_mdast(&text, options) else {
         return None;
     };
-    let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
+    let [Node::Paragraph(paragraph), definitions @ ..] = root.children.as_mut_slice() else {
         return None;
     };
+    if !definitions
+        .iter()
+        .all(|node| matches!(node, Node::Definition(_) | Node::FootnoteDefinition(_)))
+    {
+        return None;
+    }
     if paragraph
         .children
         .iter()
@@ -276,7 +333,7 @@ fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
         return None;
     };
     let inner = html.value.trim().strip_prefix('<')?.strip_suffix('>')?;
-    if inner.ends_with('/') {
+    if inner.ends_with('/') && !ends_in_unquoted_attr_value(inner) {
         return None;
     }
     let (closing, rest) = match inner.strip_prefix('/') {
@@ -287,6 +344,14 @@ fn inline_html_tag(node: &Node) -> Option<(bool, String, &str)> {
     let name = rest[..name_len].to_ascii_lowercase();
     let attrs = rest[name_len..].trim();
     (!name.is_empty()).then_some((closing, name, attrs))
+}
+
+fn ends_in_unquoted_attr_value(tag: &str) -> bool {
+    tag.rsplit_once('=').is_some_and(|(_, value)| {
+        !value
+            .trim_start()
+            .contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+    })
 }
 
 fn inline_html_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
@@ -428,24 +493,14 @@ fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
             text.push('\n');
             continue;
         }
-        let leading = node.text.len() - node.text.trim_start_matches([' ', '\t']).len();
-        // Inline code keeps its white space, so the fold stops where a code
-        // mark begins: `` x `  y` `` keeps the span's leading spaces even
-        // though the run before it ends with one (#3710 review).
-        let code_start = node
-            .marks
-            .iter()
-            .filter(|(range, mark)| mark.code && range.end > 0)
-            .map(|(range, _)| range.start)
-            .min();
-        let leading = leading.min(code_start.unwrap_or(leading));
-        if leading > 0 && (at_line_start || previous_white_space) {
+        if at_line_start || previous_white_space {
+            let leading = collapsible_leading_white_space(node);
             trim_leading_white_space(node, leading);
         }
         if node.text.is_empty() {
             continue;
         }
-        at_line_start = false;
+        at_line_start = node.text.ends_with('\n');
         previous_white_space = node.text.ends_with([' ', '\t']);
         text.push_str(&node.text);
     }
@@ -456,9 +511,23 @@ fn normalize_inline_boundaries(paragraph: &mut Paragraph) -> String {
     text
 }
 
+fn collapsible_leading_white_space(node: &InlineNode) -> usize {
+    let leading = node.text.len() - node.text.trim_start_matches([' ', '\t']).len();
+    let code_start = node
+        .marks
+        .iter()
+        .filter(|(range, mark)| mark.code && range.end > 0)
+        .map(|(range, _)| range.start)
+        .min();
+    leading.min(code_start.unwrap_or(leading))
+}
+
 /// Removes the first `count` bytes of white space from the node's text,
 /// shifting its marks and source segments over the removed range.
 fn trim_leading_white_space(node: &mut InlineNode, count: usize) {
+    if count == 0 {
+        return;
+    }
     let old_text = std::mem::take(&mut node.text);
     node.text = old_text[count..].into();
 
@@ -487,7 +556,7 @@ fn trim_leading_white_space(node: &mut InlineNode, count: usize) {
             // Straddling the cut. Linear segments map byte for byte, so the
             // dropped bytes also drop from the source; a merged run keeps
             // drawing the survivors from the bytes they came from.
-            segment.source.start += count;
+            segment.source.start += count - segment.rendered.start;
             segment.rendered = 0..rendered_end;
         } else {
             // A non-linear segment straddling the cut has no exact mapping
@@ -701,6 +770,10 @@ fn merge_children_with_mark(
                 }
                 paragraph.push(node);
                 continue;
+            }
+            if merged_text.ends_with([' ', '\t', '\n']) {
+                let leading = collapsible_leading_white_space(&node);
+                trim_leading_white_space(&mut node, leading);
             }
             let merged_offset = merged_text.len();
             merged_text.push_str(&node.text);
@@ -1031,6 +1104,27 @@ fn code_source_segments(
     )
 }
 
+fn inline_code_source_segments(
+    source: &str,
+    code: &str,
+    span: Option<Span>,
+    source_offset: usize,
+) -> Vec<SourceSegment> {
+    let Some(span) = span else {
+        return Vec::new();
+    };
+    let Some(raw) = source
+        .get(span.start.saturating_sub(source_offset)..span.end.saturating_sub(source_offset))
+    else {
+        return Vec::new();
+    };
+    let fence_len = raw.bytes().take_while(|byte| *byte == b'`').count();
+    let Some(body) = raw.get(fence_len..raw.len().saturating_sub(fence_len)) else {
+        return Vec::new();
+    };
+    aligned_source_segments(body, code, span.start + fence_len, false, false)
+}
+
 fn mapped_inline(
     source: &str,
     text: impl Into<SharedString>,
@@ -1167,7 +1261,7 @@ fn parse_paragraph(
             });
             paragraph.push(
                 InlineNode::new(text.clone())
-                    .source_segments(code_source_segments(source, &text, span, cx.offset))
+                    .source_segments(inline_code_source_segments(source, &text, span, cx.offset))
                     .marks(vec![(0..text.len(), TextMark::default().code())]),
             );
         }
@@ -1631,12 +1725,14 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
     // closes, as in a README's `<div align="center">`, a blank line, Markdown,
     // then `</div>`. The Markdown between them is aligned as in a browser.
     let mut open_divs: Vec<Option<TextAlign>> = vec![];
+    let mut aligns_across_blocks = false;
     let mut blocks = root
         .children
         .into_iter()
         .map(|node| {
             let div = html_block_div(&node);
             let align = open_divs.iter().rev().find_map(|align| *align);
+            aligns_across_blocks |= align.is_some();
             let block = match node {
                 Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
                 node => ast_to_node(source, node, cx),
@@ -1673,6 +1769,7 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
         footnotes,
+        aligns_across_blocks,
     }
 }
 
@@ -2471,6 +2568,13 @@ mod tests {
         assert_eq!(selected_rendered_range(padded, 0..4), Some(3..7));
         assert_eq!(selected_rendered_range(padded, 5..6), Some(8..9));
 
+        assert_eq!(
+            selected_rendered_range("Use ```foo``` here", 4..7),
+            Some(7..10)
+        );
+        assert_eq!(selected_rendered_range("x ```a\nb```", 2..5), Some(5..8));
+        assert_eq!(selected_rendered_range("`` `a` ``", 0..3), Some(3..6));
+
         let literal_entity = "`&amp;`";
         assert_eq!(selected_rendered_range(literal_entity, 0..5), Some(1..6));
     }
@@ -2732,7 +2836,8 @@ mod tests {
     fn white_space_folds_like_html() {
         let mut cx = NodeContext::default();
         let document = parse(
-            "two  spaces\n\nText <!-- note --> after.\n\nline one<br>\nline two",
+            "two  spaces\n\nText <!-- note --> after.\n\nline one<br>\nline two\n\n\
+             **one<br>\ntwo**\n\n**a <!-- c --> b**\n\n**one<br>**\ntwo",
             &mut cx,
         )
         .unwrap();
@@ -2752,7 +2857,14 @@ mod tests {
             .collect();
         assert_eq!(
             paragraphs,
-            ["two spaces", "Text after.", "line one\nline two"]
+            [
+                "two spaces",
+                "Text after.",
+                "line one\nline two",
+                "one\ntwo",
+                "a b",
+                "one\ntwo"
+            ]
         );
     }
 
@@ -2799,6 +2911,37 @@ mod tests {
         // it folds, so "after." maps past the whole comment.
         assert_eq!(select_rendered_range(source, 0..4), 0..4);
         assert_eq!(select_rendered_range(source, 5..11), 19..25);
+
+        assert_eq!(
+            select_rendered_range("a <b> <!-- c --> x</b>", 2..3),
+            17..18
+        );
+        assert_eq!(select_rendered_range("**a <!-- c --> b**", 2..3), 15..16);
+    }
+
+    #[test]
+    fn trimming_white_space_across_segments_keeps_the_survivors_source() {
+        let mut node = InlineNode::new("  x").source_segments(vec![
+            SourceSegment {
+                rendered: 0..1,
+                source: 5..6,
+                linear: true,
+            },
+            SourceSegment {
+                rendered: 1..3,
+                source: 16..18,
+                linear: true,
+            },
+        ]);
+        trim_leading_white_space(&mut node, 2);
+        assert_eq!(
+            node.source_segments,
+            [SourceSegment {
+                rendered: 0..1,
+                source: 17..18,
+                linear: true,
+            }]
+        );
     }
 
     #[test]
@@ -3515,6 +3658,36 @@ mod tests {
     }
 
     #[test]
+    fn unclaimed_inline_math_resolves_references_defined_outside_its_span() {
+        let mut cx = NodeContext::default();
+        let document = parse(
+            "Pay $5 via [the site][Our  Own Site], ![logo][l] or [^n] $10 by post\n\n\
+             [our own site]: https://example.com\n[l]: logo.png\n\n[^n]: note",
+            &mut cx,
+        )
+        .unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(paragraph.text(), "Pay $5 via the site,  or 1 $10 by post");
+        assert!(paragraph.children.iter().any(|node| {
+            node.marks.iter().any(|(range, mark)| {
+                node.text[range.clone()] == *"the site"
+                    && mark
+                        .link
+                        .as_ref()
+                        .and_then(|link| cx.link_refs.get(link.identifier.as_deref()?))
+                        .is_some_and(|definition| &*definition.url == "https://example.com")
+            })
+        }));
+        assert!(paragraph.children.iter().any(|node| {
+            node.image
+                .as_ref()
+                .is_some_and(|image| &**image.url == "logo.png")
+        }));
+    }
+
+    #[test]
     fn claimed_inline_math_survives_prose_flattening() {
         let extensions = MarkdownExtensions::default().plugin(
             crate::text::markdown_ext::TestInlinePlugin::new("formula").parse_with(|node, _| {
@@ -3697,6 +3870,16 @@ mod tests {
         assert_eq!(marked(|mark| mark.link.is_some()), ["L"]);
         assert_eq!(marked(|mark| mark.underline), ["I"]);
         assert_eq!(marked(|mark| mark.italic), ["V"]);
+
+        let mut cx = NodeContext::default();
+        let document = parse("see <a href=docs/>the guide</a> now", &mut cx).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            links(paragraph),
+            [("the guide".to_string(), "docs/".to_string())]
+        );
     }
 
     fn script_runs(paragraph: &Paragraph, script: TextScript) -> Vec<String> {

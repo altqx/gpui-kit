@@ -779,7 +779,14 @@ impl RenderOnce for Slider {
         self.base
             .id(("slider", entity_id))
             .test_support()
-            .when_some(self.focus, |this, focus| this.track_focus(&focus))
+            .when_some(self.focus, |this, focus| {
+                this.track_focus(&focus)
+                    .capture_any_mouse_down(move |event, window, cx| {
+                        if event.button == MouseButton::Left {
+                            focus.focus(window, cx);
+                        }
+                    })
+            })
             .role(Role::Slider)
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
@@ -837,15 +844,15 @@ impl RenderOnce for Slider {
                         });
                     }
                 })
-                .on_mouse_up(
-                    MouseButton::Left,
-                    window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx)),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx)),
-                )
             })
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx)),
+            )
             .children(self.children)
             .a11y_disabled(self.disabled)
     }
@@ -1474,6 +1481,81 @@ mod tests {
         cx.simulate_keystrokes("home");
         assert!(events.borrow().is_empty());
         assert_eq!(state.read_with(cx, |state, _| state.value().end()), 100.);
+    }
+
+    #[gpui::test]
+    fn a_press_focuses_the_slider_and_ends_when_it_is_disabled(cx: &mut gpui::TestAppContext) {
+        struct Seek {
+            state: Entity<SliderState>,
+            focus: FocusHandle,
+            disabled: bool,
+        }
+
+        impl Render for Seek {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let thumb = SliderThumb::new(&self.state)
+                    .disabled(self.disabled)
+                    .absolute()
+                    .left(px(40.))
+                    .size(px(20.));
+                Slider::new(&self.state)
+                    .track_focus(&self.focus)
+                    .disabled(self.disabled)
+                    .w(px(100.))
+                    .h(px(20.))
+                    .child(
+                        SliderTrack::new(&self.state)
+                            .disabled(self.disabled)
+                            .size_full()
+                            .child(
+                                SliderIndicator::new(&self.state)
+                                    .relative()
+                                    .size_full()
+                                    .child(thumb),
+                            ),
+                    )
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| Seek {
+            state: cx.new(|_| SliderState::new()),
+            focus: cx.focus_handle(),
+            disabled: false,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let releases = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|window, cx| {
+            let releases = releases.clone();
+            cx.subscribe(&state, move |_, event: &SliderEvent, _| {
+                if matches!(event, SliderEvent::Release(_)) {
+                    releases.set(releases.get() + 1);
+                }
+            })
+            .detach();
+            window.draw(cx).clear(cx);
+        });
+        let set_disabled = |disabled, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.disabled = disabled;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        let on_thumb = gpui::point(px(50.), px(10.));
+        cx.simulate_mouse_down(on_thumb, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(on_thumb, MouseButton::Left, Default::default());
+        cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window)));
+
+        let on_track = gpui::point(px(80.), px(10.));
+        cx.simulate_mouse_down(on_track, MouseButton::Left, Default::default());
+        set_disabled(true, cx);
+        cx.simulate_mouse_up(on_track, MouseButton::Left, Default::default());
+        assert_eq!(releases.get(), 1);
+
+        set_disabled(false, cx);
+        cx.simulate_click(gpui::point(px(200.), px(200.)), Default::default());
+        assert_eq!(releases.get(), 1);
     }
 
     #[test]

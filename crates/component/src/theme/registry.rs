@@ -85,7 +85,9 @@ pub struct ThemeLoadError {
 #[derive(Default, Debug)]
 pub struct ThemeRegistry {
     themes_dir: PathBuf,
+    builtin_themes: HashMap<ThemeMode, Rc<ThemeConfig>>,
     default_themes: HashMap<ThemeMode, Rc<ThemeConfig>>,
+    string_themes: HashMap<SharedString, Rc<ThemeConfig>>,
     themes: HashMap<SharedString, Rc<ThemeConfig>>,
     /// The file in `themes_dir` each theme loaded from it came from.
     theme_paths: HashMap<SharedString, PathBuf>,
@@ -178,9 +180,12 @@ impl ThemeRegistry {
     pub fn load_themes_from_str(&mut self, content: &str) -> anyhow::Result<()> {
         let theme_set = serde_json::from_str::<ThemeSet>(content)?;
         for theme in theme_set.themes {
+            let theme = Rc::new(theme);
+            self.string_themes
+                .entry(theme.name.clone())
+                .or_insert_with(|| theme.clone());
             if !self.themes.contains_key(&theme.name) {
-                let theme_name = theme.name.clone();
-                self.themes.insert(theme_name, Rc::new(theme));
+                self.themes.insert(theme.name.clone(), theme);
                 self.has_custom_themes = true;
             }
         }
@@ -192,12 +197,9 @@ impl ThemeRegistry {
             .expect("failed to parse default theme.")
             .themes;
         for theme in default_themes.into_iter() {
-            if theme.mode.is_dark() {
-                self.default_themes.insert(ThemeMode::Dark, Rc::new(theme));
-            } else {
-                self.default_themes.insert(ThemeMode::Light, Rc::new(theme));
-            }
+            self.builtin_themes.insert(theme.mode, Rc::new(theme));
         }
+        self.default_themes = self.builtin_themes.clone();
         self.themes_dir = PathBuf::from("./themes");
         self.themes = self
             .default_themes
@@ -307,7 +309,8 @@ impl ThemeRegistry {
 
         self.themes.clear();
         self.theme_paths.clear();
-        for theme in self.default_themes.values() {
+        self.default_themes = self.builtin_themes.clone();
+        for theme in self.builtin_themes.values() {
             self.themes
                 .insert(theme.name.clone(), Rc::new((**theme).clone()));
         }
@@ -326,6 +329,12 @@ impl ThemeRegistry {
             self.theme_paths.insert(theme.name.clone(), path.clone());
             self.themes
                 .insert(theme.name.clone(), Rc::new(theme.clone()));
+        }
+
+        for (name, theme) in &self.string_themes {
+            self.themes
+                .entry(name.clone())
+                .or_insert_with(|| theme.clone());
         }
 
         Ok(())
@@ -363,6 +372,50 @@ mod tests {
         std::fs::remove_file(&bad).unwrap();
         registry.reload().unwrap();
         assert!(registry.failed_files().is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reload_rereads_a_default_theme_file_and_keeps_string_and_builtin_themes() {
+        let dir =
+            std::env::temp_dir().join(format!("gpui-kit-default-themes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("mine.json");
+        let write = |radius: usize| {
+            std::fs::write(
+                &mine,
+                format!(
+                    r#"{{"name": "Mine", "themes": [{{"name": "Mine", "mode": "dark", "is_default": true, "radius": {radius}, "colors": {{}}}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+
+        let mut registry = ThemeRegistry::default();
+        registry.init_default_themes();
+        let builtin = registry.default_dark_theme().name.clone();
+        registry
+            .load_themes_from_str(
+                r#"{"name": "Embedded", "themes": [{"name": "Embedded", "mode": "dark", "colors": {}}]}"#,
+            )
+            .unwrap();
+        registry.themes_dir = dir.clone();
+
+        for radius in [4, 9] {
+            write(radius);
+            registry.reload().unwrap();
+            assert_eq!(registry.themes()["Mine"].radius, Some(radius));
+            assert_eq!(registry.default_dark_theme().radius, Some(radius));
+            assert_eq!(registry.theme_path("Mine"), Some(mine.as_path()));
+            assert!(registry.themes().contains_key(&builtin));
+            assert!(registry.themes().contains_key("Embedded"));
+        }
+
+        std::fs::remove_file(&mine).unwrap();
+        registry.reload().unwrap();
+        assert!(!registry.themes().contains_key("Mine"));
+        assert_eq!(registry.default_dark_theme().name, builtin);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

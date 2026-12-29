@@ -16,8 +16,8 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context,
-    ElementId, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    ElementId, Entity, FocusHandle, Global, GlobalElementId, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakFocusHandle, Window,
     actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -162,6 +162,7 @@ pub struct ShellRoot {
     /// between two triggers and the paint priority; the root owns only the
     /// decision to have one, and what an appearing tooltip looks like.
     tooltip_overlay: Entity<TooltipOverlay>,
+    tooltip_trigger: Option<GlobalElementId>,
     /// The performance HUD, while a script has asked for one. See
     /// [`ShellRoot::show_fps_monitor`].
     fps_hud: Option<FpsHudRequest>,
@@ -247,6 +248,7 @@ impl ShellRoot {
             #[cfg(test)]
             toast_clock_ticks: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
+            tooltip_trigger: None,
             fps_hud: None,
             fit_content: false,
         }
@@ -323,6 +325,23 @@ impl ShellRoot {
     pub fn tooltip_overlay(window: &mut Window, cx: &mut App) -> Option<Entity<TooltipOverlay>> {
         let root = Self::find(window, cx)?;
         Some(root.read(cx).tooltip_overlay.clone())
+    }
+
+    pub(crate) fn tooltip_overlay_unless_superseded(
+        trigger: &GlobalElementId,
+        hovered: bool,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Entity<TooltipOverlay>> {
+        Self::find(window, cx)?.update(cx, |root, _| {
+            if hovered {
+                root.tooltip_trigger = Some(trigger.clone());
+            } else {
+                root.tooltip_trigger
+                    .take_if(|current| *current == *trigger)?;
+            }
+            Some(root.tooltip_overlay.clone())
+        })
     }
 
     /// The `ShellRoot` of `window`: its first view, or the view directly inside

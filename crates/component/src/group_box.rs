@@ -155,7 +155,7 @@ impl RenderOnce for GroupBox {
             .when_some(self.title, |this, title| {
                 this.child(
                     div()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().group_box_title_foreground)
                         .line_height(relative(1.25))
                         .refine_style(&self.title_style)
                         .child(title),

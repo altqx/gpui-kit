@@ -19,6 +19,13 @@ use crate::{
 
 const CONTEXT: &str = "ColorPicker";
 
+const NO_COLOR: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.,
+    a: 1.,
+};
+
 /// The hex values this picker's text field accepts while being typed.
 const HEX_PATTERN: &str = r"^#[0-9a-fA-F]{0,8}$";
 
@@ -97,7 +104,7 @@ pub enum ColorPickerEvent {
 /// The four component sliders owned by a [`ColorPickerState`].
 ///
 /// Applications render these with their own slider presentation; the picker
-/// keeps them in sync with the committed color.
+/// keeps them in sync with the displayed color.
 #[derive(Clone)]
 pub struct HslaSliders {
     hue: Entity<SliderState>,
@@ -108,21 +115,21 @@ pub struct HslaSliders {
 
 impl HslaSliders {
     fn new(cx: &mut App) -> Self {
-        let component = |cx: &mut App| {
+        let component = |value: f32, cx: &mut App| {
             cx.new(|_| {
                 SliderState::new()
                     .min(0.)
                     .max(1.)
                     .step(0.01)
-                    .default_value(0.)
+                    .default_value(value)
             })
         };
 
         Self {
-            hue: component(cx),
-            saturation: component(cx),
-            lightness: component(cx),
-            alpha: component(cx),
+            hue: component(NO_COLOR.h, cx),
+            saturation: component(NO_COLOR.s, cx),
+            lightness: component(NO_COLOR.l, cx),
+            alpha: component(NO_COLOR.a, cx),
         }
     }
 
@@ -155,7 +162,8 @@ impl HslaSliders {
         )
     }
 
-    fn write(&self, color: Hsla, window: &mut Window, cx: &mut App) {
+    fn write(&self, color: Option<Hsla>, window: &mut Window, cx: &mut App) {
+        let color = color.unwrap_or(NO_COLOR);
         let components = [
             (&self.hue, color.h),
             (&self.saturation, color.s),
@@ -201,10 +209,7 @@ impl ColorPickerState {
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let value = input.read(cx).value();
-                    if this.preview_hex(value.as_str(), window, cx) {
-                        let color = this.preview.expect("valid hex leaves a preview");
-                        this.sliders.write(color, window, cx);
-                    }
+                    this.preview_hex(value.as_str(), window, cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     let value = input.read(cx).value();
@@ -300,20 +305,21 @@ impl ColorPickerState {
         }
     }
 
-    /// Updates the transient preview color and the hex field that shows it.
+    /// Updates the transient preview color, and the hex field and sliders that
+    /// show it.
     pub fn preview_color(&mut self, value: Hsla, window: &mut Window, cx: &mut Context<Self>) {
         self.preview = Some(value);
         self.write_hex_input(Some(value), window, cx);
+        self.sliders.write(Some(value), window, cx);
         cx.notify();
     }
 
-    /// Drops the transient preview, restoring the committed color.
+    /// Drops the transient preview and any unfinished hex text, restoring the
+    /// committed color.
     pub fn clear_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview == self.value {
-            return;
-        }
         self.preview = self.value;
         self.write_hex_input(self.value, window, cx);
+        self.sliders.write(self.value, window, cx);
         cx.notify();
     }
 
@@ -321,11 +327,17 @@ impl ColorPickerState {
     ///
     /// Invalid or incomplete input leaves the current preview unchanged. This
     /// does not write the hex field, so it is safe to call while typing in it.
-    pub fn preview_hex(&mut self, value: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn preview_hex(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(value) = parse_hex(value) else {
             return false;
         };
         self.preview = Some(value);
+        self.sliders.write(Some(value), window, cx);
         cx.notify();
         true
     }
@@ -400,9 +412,7 @@ impl ColorPickerState {
         self.write_hex_input(value, window, cx);
         // Drive the sliders from the full-precision color rather than letting
         // the hex round-trip do it.
-        if let Some(value) = value {
-            self.sliders.write(value, window, cx);
-        }
+        self.sliders.write(value, window, cx);
         if emit {
             cx.emit(ColorPickerEvent::Change(value));
         }
@@ -900,16 +910,18 @@ mod tests {
             });
         });
 
-        state.read_with(cx, |state, _| {
+        state.read_with(cx, |state, cx| {
             assert_eq!(state.value(), Some(committed));
             assert_eq!(state.displayed_color(), Some(previewed));
+            assert_eq!(state.sliders().read(cx), previewed);
         });
 
         cx.update(|window, cx| {
             state.update(cx, |state, cx| state.clear_preview(window, cx));
         });
-        state.read_with(cx, |state, _| {
+        state.read_with(cx, |state, cx| {
             assert_eq!(state.displayed_color(), Some(committed));
+            assert_eq!(state.sliders().read(cx), committed);
         });
     }
 

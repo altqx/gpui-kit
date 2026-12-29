@@ -130,6 +130,7 @@ impl InputModeKind for EditorMode {
     }
 
     fn reset_annotations(state: &mut InputBaseState<Self>) {
+        state.invalidate_hover_lookups();
         state.extras.hover_popover = None;
         state.extras.decorations.clear();
         state.extras.range_decorations.clear();
@@ -146,6 +147,7 @@ impl InputModeKind for EditorMode {
         range: &std::ops::Range<usize>,
         new_len: usize,
     ) {
+        state.invalidate_hover_lookups();
         state.extras.decorations.adjust_for_edit(range, new_len);
         state
             .extras
@@ -198,6 +200,10 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.clear_hover_state(cx);
+    }
+
+    fn clear_hover_definition(state: &mut InputBaseState<Self>) {
+        state.extras.hover_definition.clear();
     }
 
     fn on_text_typed(
@@ -312,6 +318,7 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         window: &mut Window,
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
+        state.extras.lsp.drop_results_of_removed_providers();
         state.sync_inlay_hint_widths(window, cx);
     }
 }

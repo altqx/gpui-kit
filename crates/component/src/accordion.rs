@@ -381,9 +381,7 @@ impl RenderOnce for AccordionItem {
                         // unmounts, so its content costs no layout or paint. A
                         // settled spring returns exactly 0, and `!=` keeps a
                         // bouncy theme spring mounted while it dips below 0.
-                        // Reduced motion reopens straight to full progress, which
-                        // needs the reveal's height from a mounted frame.
-                        .keep_mounted(progress != 0. || cx.reduce_motion())
+                        .keep_mounted(progress != 0.)
                         .w_full()
                         .child(MotionReveal::new(
                             ("content", self.index),

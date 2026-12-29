@@ -370,7 +370,7 @@ pub struct ThemeConfigColors {
     /// Text color for GroupBox.
     #[serde(rename = "group_box.foreground")]
     pub group_box_foreground: Option<SharedString>,
-    /// Title text color for GroupBox.
+    /// Title text color for GroupBox, fallback to `muted_foreground`.
     #[serde(rename = "group_box.title.foreground")]
     pub group_box_title_foreground: Option<SharedString>,
     /// Input caret color (Blinking cursor).
@@ -934,6 +934,7 @@ impl ThemeColor {
                 )
         );
         apply_color!(group_box_foreground, fallback = self.foreground);
+        apply_color!(group_box_title_foreground, fallback = self.muted_foreground);
         apply_color!(caret, fallback = self.primary);
         apply_color!(chart_1, fallback = self.blue.lighten(0.4));
         apply_color!(chart_2, fallback = self.blue.lighten(0.2));
@@ -1132,6 +1133,7 @@ impl Theme {
 
         self.tokens = self.colors.apply_config(&config, &default_colors);
         self.mode = config.mode;
+        self.applied_config = Some(config.clone());
     }
 }
 

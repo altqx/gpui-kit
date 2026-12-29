@@ -364,6 +364,17 @@ impl MaskPattern {
                     return (final_str.into(), cursor);
                 }
 
+                if let (Some(digits), Some(dot)) = (*fraction, text.find('.')) {
+                    let end = match digits {
+                        0 => dot,
+                        _ => text[dot + 1..]
+                            .char_indices()
+                            .nth(digits)
+                            .map_or(text.len(), |(ix, _)| dot + 1 + ix),
+                    };
+                    return (text[..end].to_owned().into(), cursor.min(end));
+                }
+
                 (text.to_owned().into(), cursor)
             }
             Self::Pattern { tokens, .. } => {
@@ -431,7 +442,8 @@ impl MaskPattern {
                     }
 
                     if result.contains('.') {
-                        result = result.trim_end_matches('0').to_string();
+                        let trimmed = result.trim_end_matches('0');
+                        result = trimmed.strip_suffix('.').unwrap_or(trimmed).to_string();
                     }
                     return result;
                 }
@@ -728,6 +740,23 @@ mod tests {
         };
 
         assert_eq!(mask.mask("1234567.1234567"), "1,234,567");
+
+        for (fraction, masked) in [
+            (None, "-1234.5678"),
+            (Some(2), "-1234.56"),
+            (Some(0), "-1234"),
+        ] {
+            let mask = MaskPattern::Number {
+                separator: None,
+                fraction,
+            };
+            assert_eq!(mask.mask("-1234.5678"), masked);
+        }
+
+        let mask = MaskPattern::number(Some(','));
+        assert_eq!(mask.unmask("1,234.00"), "1234");
+        assert_eq!(mask.unmask("0.0"), "0");
+        assert_eq!(mask.unmask("1,200"), "1200");
     }
 
     #[test]
@@ -857,7 +886,7 @@ mod tests {
         };
         assert_eq!(mask(&number, "1.2345", 6), ("1.23".into(), 4));
 
-        // Without a separator the number is not rewritten.
+        // Without a separator or a fraction limit the number is not rewritten.
         assert_eq!(
             mask(&MaskPattern::number(None), "1234", 2),
             ("1234".into(), 2)

@@ -284,6 +284,9 @@ where
                 let tag = name.local.as_ref();
 
                 if is_self_closing(tag) {
+                    if tag == "img" {
+                        self.preceding_whitespace = false;
+                    }
                     return self.write_start_tag(name, &attrs);
                 }
 
@@ -329,14 +332,15 @@ where
 
     /// Whether the end tag of a `<p>` may be omitted: the HTML spec allows it
     /// when the paragraph is followed by one of its block elements, or by
-    /// nothing. Text or a preserved comment in between is content that an
-    /// omitted tag would move inside the paragraph, so it keeps the end tag;
-    /// whitespace text and comments the minifier drops do not.
-    fn p_end_tag_may_be_omitted(&self, right: Option<&[Rc<Node>]>) -> bool {
-        right.is_none_or(|siblings| {
-            siblings
-                .iter()
-                .find_map(|node| match &node.data {
+    /// nothing in a block element. Text or a preserved comment in between is
+    /// content that an omitted tag would move inside the paragraph, so it
+    /// keeps the end tag; whitespace text and comments the minifier drops do
+    /// not. The end tag of an inline parent, such as `</a>`, leaves the
+    /// paragraph open.
+    fn p_end_tag_may_be_omitted(&self, ctx: &Context) -> bool {
+        ctx.right
+            .and_then(|siblings| {
+                siblings.iter().find_map(|node| match &node.data {
                     NodeData::Text { contents } => {
                         if is_whitespace(contents) {
                             None
@@ -375,8 +379,8 @@ where
                     )),
                     _ => Some(false),
                 })
-                .unwrap_or(true)
-        })
+            })
+            .unwrap_or_else(|| is_block_element(ctx.parent))
     }
 
     fn is_whitespace(&self, s: &RefCell<Tendril<UTF8>>) -> Option<bool> {
@@ -481,7 +485,7 @@ where
 
                 (omit_start && omit_end, omit_end)
             }
-            "p" => (false, self.p_end_tag_may_be_omitted(ctx.right)),
+            "p" => (false, self.p_end_tag_may_be_omitted(ctx)),
             // TODO: comprehensive handling of optional end element rules
             _ => (false, optional_end_tag(name)),
         })
@@ -925,6 +929,12 @@ mod tests {
             // The <p> end tag stays when text follows it, since omitting it
             // would move that text inside the paragraph.
             ("<p>A</p>B", "<p>A</p>B", true, false),
+            (
+                r#"<a href="u"><p>A</p></a>B"#,
+                "<a href=u><p>A</p></a>B",
+                true,
+                false,
+            ),
             (
                 "<p>A</p>B<div>C</div>",
                 "<p>A</p>B<div>C</div>",

@@ -132,7 +132,12 @@ impl DiffFile {
     /// A file shown in full, for reference, without changes. It appears as a
     /// single column in every display mode.
     pub fn unchanged(path: impl Into<SharedString>, text: &str) -> Self {
-        Self::excerpts(path, [(1, text)])
+        let lines = line_ranges(text)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, range)| (ix + 1, range))
+            .collect();
+        Self::reference(path.into(), text.to_owned(), lines)
     }
 
     /// Parts of a file shown for reference, without changes, each keeping
@@ -144,14 +149,9 @@ impl DiffFile {
         path: impl Into<SharedString>,
         parts: impl IntoIterator<Item = (usize, &'a str)>,
     ) -> Self {
-        let path = path.into();
         let mut source = String::new();
-        let mut lines = Vec::new();
+        let mut lines: Vec<(usize, Range<usize>)> = Vec::new();
         for (first, text) in parts {
-            // A part cut off mid-line must not run into the next one.
-            if !source.is_empty() && !source.ends_with('\n') {
-                source.push('\n');
-            }
             debug_assert!(
                 lines.last().is_none_or(|(line, _)| first.max(1) > *line),
                 "excerpt parts must come in file order without overlap"
@@ -166,7 +166,17 @@ impl DiffFile {
                     }),
             );
             source.push_str(text);
+            if !text.is_empty() && !text.ends_with('\n') {
+                source.push('\n');
+                if let Some((_, range)) = lines.last_mut() {
+                    range.end = source.len();
+                }
+            }
         }
+        Self::reference(path.into(), source, lines)
+    }
+
+    fn reference(path: SharedString, source: String, lines: Vec<(usize, Range<usize>)>) -> Self {
         let pairs = (0..lines.len())
             .map(|ix| LinePair::new(None, Some(ix), false))
             .collect();
@@ -341,6 +351,11 @@ mod tests {
         assert_eq!(numbers, [40, 41, 90, 120]);
         assert_eq!(file.line_index(DiffSide::Modified, 90), Some(2));
         assert_eq!(file.line_index(DiffSide::Modified, 60), None);
+        assert!(
+            file.lines(DiffSide::Modified)
+                .iter()
+                .all(|line| line.content_end() < line.source().end)
+        );
         // A part without a final newline does not swallow the next one.
         assert_eq!(
             file.text_for_lines(DiffSide::Modified, 90, 120),

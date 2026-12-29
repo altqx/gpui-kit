@@ -1,9 +1,10 @@
 use gpui::{Bounds, HighlightStyle, point, px, rgb, size};
+use gpui_base::word_range_at;
 
 use super::{
     DiffSide,
     document::fixture,
-    selection::{clip_highlight, line_distance, merge_highlights, word_range},
+    selection::{clip_highlight, line_distance, merge_highlights},
 };
 
 #[test]
@@ -171,19 +172,19 @@ fn highlight_chunks_clip_and_rebase_without_duplicating_adjacent_boundaries() {
 #[test]
 fn native_word_selection_crosses_render_chunks_and_respects_unicode_and_flank_bounds() {
     let token = "a".repeat(1024);
-    assert_eq!(word_range(&token, 512), Some(384..641));
-    assert_eq!(word_range("  foo_bar  !", 4), Some(2..9));
-    assert_eq!(word_range("  foo_bar  !", 9), Some(9..11));
-    assert_eq!(word_range("  foo_bar  !", 11), Some(11..12));
+    assert_eq!(word_range_at(&token, 512), Some(384..641));
+    assert_eq!(word_range_at("  foo_bar  !", 4), Some(2..9));
+    assert_eq!(word_range_at("  foo_bar  !", 9), Some(9..11));
+    assert_eq!(word_range_at("  foo_bar  !", 11), Some(11..12));
     let text = "éяa\u{0301}界";
-    assert_eq!(word_range(text, 2), Some(0..7));
-    assert_eq!(word_range(text, 7), Some(7..10));
+    assert_eq!(word_range_at(text, 2), Some(0..7));
+    assert_eq!(word_range_at(text, 7), Some(7..10));
     // Base selects the last character's run when a click lands past the line.
-    assert_eq!(word_range(text, text.len()), Some(7..10));
+    assert_eq!(word_range_at(text, text.len()), Some(7..10));
 }
 
 #[test]
-fn native_word_selection_matches_base_for_rtl_and_korean_text() {
+fn native_word_selection_matches_base_for_rtl_korean_and_greek_text() {
     // The cases gpui_base::text_boundary pins for its own selector: a
     // double-click selects the same text in a diff as in an input.
     for (text, clicked, expected) in [
@@ -199,6 +200,8 @@ fn native_word_selection_matches_base_for_rtl_and_korean_text() {
         ("Hello שלום, world", Some("שלום"), Some("שלום")),
         ("안녕하세요, ㅋㅋㅋ", Some("녕"), Some("안녕하세요")),
         ("안녕하세요, ㅋㅋㅋ", Some("ㅋ"), Some("ㅋㅋㅋ")),
+        ("Ελληνικά είναι ωραία", Some("λλην"), Some("Ελληνικά")),
+        ("Ἑλληνικὴ γλῶσσα", Some("λλην"), Some("Ἑλληνικὴ")),
         // A click past the end selects the word ending there.
         ("hello world", None, Some("world")),
         ("مرحبا GPUI", None, Some("GPUI")),
@@ -209,7 +212,7 @@ fn native_word_selection_matches_base_for_rtl_and_korean_text() {
     ] {
         let offset = clicked.map_or(text.len(), |clicked| text.find(clicked).unwrap());
         assert_eq!(
-            word_range(text, offset).map(|range| &text[range]),
+            word_range_at(text, offset).map(|range| &text[range]),
             expected,
             "{text:?} at {offset}"
         );

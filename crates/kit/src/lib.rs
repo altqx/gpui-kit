@@ -231,6 +231,8 @@ pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     #[cfg(not(feature = "component"))]
     gpui_base::init(cx);
+    #[cfg(all(target_family = "wasm", feature = "assets"))]
+    gpui_kit_assets::refresh_windows_on_download(cx);
 }
 
 /// Fluent UI test observation, inert unless `test-support` is enabled.

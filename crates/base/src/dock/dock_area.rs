@@ -313,11 +313,40 @@ impl DockArea {
         let open = pane.dock.is_open();
         pane.dock.set_live_size(None);
         pane.dock.set_open(!open);
+        if !open {
+            self.make_room_for_dock(placement);
+        }
         // A closed dock takes its displayed panel off screen, which the
         // active-state contract counts as no panel being displayed — that is
         // what `TabGroupConstraints::collapsed` carries.
         self.reconcile(window, cx);
         cx.emit(DockEvent::LayoutChanged);
+    }
+
+    fn make_room_for_dock(&mut self, placement: DockPlacement) {
+        let Some(opposite) = opposite_side(placement) else {
+            return;
+        };
+        let extent = self.dock_extent(placement);
+        let Some(pane) = self.docks.get_mut(&opposite) else {
+            return;
+        };
+        if !pane.dock.is_open() || self.bounds.size.width <= px(0.) {
+            return;
+        }
+        let largest = DockSizing::new(opposite)
+            .with_area_bounds(self.bounds)
+            .with_opposite_dock_size(extent)
+            .clamp(Pixels::MAX);
+        pane.dock.set_size(pane.dock.size().min(largest));
+    }
+
+    fn dock_extent(&self, placement: DockPlacement) -> Pixels {
+        match self.docks.get(&placement) {
+            Some(pane) if pane.dock.is_open() => pane.dock.size(),
+            Some(_) => self.renderer.closed_dock_extent(placement),
+            None => px(0.),
+        }
     }
 
     /// Whether a dock may be collapsed at all. A skin drawing a collapse
@@ -370,7 +399,8 @@ impl DockArea {
 /// Editing the layout.
 impl DockArea {
     /// Add a panel to a region, merging it into the first tab group there,
-    /// or starting a group when the region is empty.
+    /// or starting a group when the region is empty. A panel the dock already
+    /// holds moves there.
     pub fn add_panel<P: Panel>(
         &mut self,
         panel: Entity<P>,
@@ -417,6 +447,7 @@ impl DockArea {
         // dropping its view would strand it in a tree with no entity, which is
         // what `reconcile`'s `views_of` asserts against.
         let previous = self.panels.insert(id, panel);
+        let held = self.placement_of_panel(id).is_some();
 
         // A dock is created to hold the panel; `size` seeds it.
         if placement != DockPlacement::Center && !self.docks.contains_key(&placement) {
@@ -448,6 +479,9 @@ impl DockArea {
                 size,
             },
         };
+        if held {
+            return self.move_panel(id, target, window, cx);
+        }
         let result = tree.insert_panel(id, target);
         if !result.changed() {
             // Nothing took the panel, so a newly registered one must not
@@ -503,15 +537,6 @@ impl DockArea {
             self.adopt_measured_sizes(destination, cx);
         }
 
-        // Read what the source group last told the panel *before* the edit,
-        // so the destination can be seeded with it. Without this a panel
-        // dragged between groups while displayed is told `true` twice.
-        let was_active = self
-            .layout(source.unwrap_or(destination))
-            .and_then(|tree| tree.find_panel_node(panel))
-            .and_then(|node| self.groups.get(&node))
-            .and_then(|cached| cached.entity.read(cx).last_notified_active(panel));
-
         let changed = match source {
             Some(source) if source == destination => {
                 let Some(tree) = self.tree_mut(destination) else {
@@ -542,17 +567,6 @@ impl DockArea {
         };
 
         self.commit_changed(changed, window, cx);
-
-        if let Some(active) = was_active {
-            if let Some(cached) = self
-                .layout(destination)
-                .and_then(|tree| tree.find_panel_node(panel))
-                .and_then(|node| self.groups.get(&node))
-            {
-                let group = cached.entity.clone();
-                group.update(cx, |group, _| group.seed_active(panel, active));
-            }
-        }
     }
 
     /// Display `panel` in the tab group that holds it, wherever that is.
@@ -602,7 +616,7 @@ impl DockArea {
         self.commit(result, window, cx);
     }
 
-    /// Put `panel` in a new tab group beside `node`.
+    /// Move `panel` to a new tab group beside `node`.
     pub fn split_at(
         &mut self,
         node: NodeId,
@@ -611,15 +625,12 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(region) = self.placement_of_node(node) else {
-            return;
+        let target = InsertTarget::Split {
+            node,
+            placement,
+            size: None,
         };
-        self.adopt_measured_sizes(region, cx);
-        let Some(tree) = self.tree_mut(region) else {
-            return;
-        };
-        let result = tree.split(node, panel, placement, None);
-        self.commit(result, window, cx);
+        self.move_panel(panel, target, window, cx);
     }
 
     fn remove_panel_id(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -824,16 +835,11 @@ impl DockArea {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.version = state.version;
-        self.zoomed = None;
-        // Nothing in the old layout survives a load, so the caches are
-        // emptied rather than reconciled: every node id in the new trees is
-        // freshly minted and would miss the old cache anyway.
-        self.groups.clear();
         self.splits.clear();
         self.docks.clear();
-        // `self.panels` is deliberately *not* cleared: leaving the outgoing
-        // panels in it lets `reconcile` prune them, which is what tells them
-        // they were removed.
+        // `self.panels`, `self.groups` and `self.zoomed` are deliberately
+        // *not* cleared: `reconcile` prunes them, which is what tells the
+        // outgoing panels they were removed and the reused ones what changed.
 
         let dock_area = self.this.clone();
         let renderer = self.renderer.clone();
@@ -1000,6 +1006,8 @@ impl DockArea {
             plan_tree(&pane.tree, !pane.dock.is_open(), self.locked, &mut plans);
         }
 
+        let notified = self.notified_active(cx);
+
         // Sets rather than vectors: these are membership tests, run once per
         // cached entity and once per live panel, and a drag reaches this path
         // on every mouse move.
@@ -1069,9 +1077,29 @@ impl DockArea {
                         // constrained stays `sealed()` and silently declines
                         // drags, drops and closes.
                         group.set_constraints(constraints, window, cx);
+                        for panel in &panels {
+                            if group.last_notified_active(*panel).is_none()
+                                && let Some(active) = notified.get(panel)
+                            {
+                                group.seed_active(*panel, *active);
+                            }
+                        }
                         group.sync_from_tree(views, active_ix, window, cx);
                     });
                 }
+            }
+        }
+
+        if let Some(Zoomed::Group(node)) = self.zoomed
+            && !live_nodes.contains(&node)
+        {
+            let displayed = self
+                .groups
+                .get(&node)
+                .and_then(|cached| cached.entity.read(cx).active_panel(cx))
+                .map(|panel| panel.panel_id(cx));
+            if displayed.is_some_and(|panel| live_panels.contains(&panel)) {
+                self.set_zoom(None, window, cx);
             }
         }
 
@@ -1109,6 +1137,20 @@ impl DockArea {
         for view in departed {
             view.on_removed(window, cx);
         }
+    }
+
+    fn notified_active(&self, cx: &App) -> HashMap<PanelId, bool> {
+        let mut notified = HashMap::new();
+        for cached in self.groups.values() {
+            let group = cached.entity.read(cx);
+            for panel in group.panels() {
+                let id = panel.panel_id(cx);
+                if let Some(active) = group.last_notified_active(id) {
+                    notified.insert(id, active);
+                }
+            }
+        }
+        notified
     }
 
     /// The views for a group's panel ids, in tab order.
@@ -1166,9 +1208,9 @@ impl DockArea {
             cx.subscribe(&entity, move |this, state, _: &ResizablePanelEvent, cx| {
                 let sizes: Vec<Option<Pixels>> = state
                     .read(cx)
-                    .sizes()
-                    .iter()
-                    .map(|size| Some(*size))
+                    .layout_sizes()
+                    .into_iter()
+                    .map(|size| (size > px(0.)).then_some(size))
                     .collect();
                 let Some(region) = this.placement_of_node(node) else {
                     return;
@@ -1263,7 +1305,7 @@ impl DockArea {
             // freeze a placeholder ratio into the tree, and every later edit
             // would divide space according to it.
             .filter(|(_, cached)| cached.entity.read(cx).container_size() > Pixels::ZERO)
-            .map(|(node, cached)| (*node, cached.entity.read(cx).sizes().clone()))
+            .map(|(node, cached)| (*node, cached.entity.read(cx).layout_sizes()))
             .collect();
 
         if let Some(tree) = self.tree_mut(placement) {
@@ -1314,11 +1356,7 @@ impl DockArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opposite = match placement {
-            DockPlacement::Left => self.dock_size(DockPlacement::Right),
-            DockPlacement::Right => self.dock_size(DockPlacement::Left),
-            _ => None,
-        };
+        let opposite = opposite_side(placement).map(|opposite| self.dock_extent(opposite));
         // Sizing reads the pointer against the edge the dock physically sits on.
         let sizing = DockSizing::new(placement.physical(crate::LayoutDirection::global(cx)))
             .with_area_bounds(self.bounds)
@@ -1403,6 +1441,9 @@ impl DockArea {
                 // slot rigid and the split ends short of its container — the
                 // empty strip this picks the *last shown* slot to avoid.
                 let grows = shown.iter().rposition(|shown| *shown);
+                let every_slot_sized = self.splits.get(&node.id()).is_some_and(|cached| {
+                    cached.entity.read(cx).is_every_shown_panel_sized(&shown)
+                });
                 let panels: Vec<_> = children
                     .iter()
                     .zip(sizes.iter())
@@ -1412,7 +1453,7 @@ impl DockArea {
                             .visible(shown[ix])
                             .size_range(self.node_min_size(child, axis, cx)..Pixels::MAX)
                             .child(self.render_node(child, window, cx))
-                            // `flex_none` is what makes the size stick.
+                            // Not growing is what makes the size stick.
                             // `ResizablePanel` sets `flex_grow: 1` on itself,
                             // so a slot given a size would otherwise treat it
                             // as a flex-basis and still absorb an equal share
@@ -1420,13 +1461,18 @@ impl DockArea {
                             // 1075px wide in a 1950px split.
                             // The growth slot absorbs container growth. A
                             // drag records every measured size as pixels; if
-                            // all of them became `flex_none`, a later viewport
+                            // none of them grew, a later viewport
                             // resize would leave an empty strip after the
                             // split instead of keeping the Dock filled.
                             .when_some(*size, |panel, size| {
-                                panel
-                                    .size(size)
-                                    .when(Some(ix) != grows, |panel| panel.flex_none())
+                                let panel = panel.size(size);
+                                if Some(ix) == grows {
+                                    panel
+                                } else if every_slot_sized {
+                                    panel.flex_grow_0()
+                                } else {
+                                    panel.flex_none()
+                                }
                             })
                     })
                     .collect();
@@ -1778,6 +1824,14 @@ fn plan_node(
     }
 }
 
+fn opposite_side(placement: DockPlacement) -> Option<DockPlacement> {
+    match placement {
+        DockPlacement::Left => Some(DockPlacement::Right),
+        DockPlacement::Right => Some(DockPlacement::Left),
+        DockPlacement::Bottom | DockPlacement::Center => None,
+    }
+}
+
 fn first_tab_group(node: &PaneNode) -> Option<NodeId> {
     match node.kind() {
         PaneRef::Tabs { .. } => Some(node.id()),
@@ -2097,7 +2151,7 @@ impl DockArea {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext, size};
+    use gpui::{Size, TestAppContext, VisualTestContext, point, size};
 
     use std::{
         cell::{Cell, RefCell},
@@ -2990,6 +3044,7 @@ mod tests {
     struct MeasuredPanel {
         name: &'static str,
         focus_handle: FocusHandle,
+        min_size: Option<Size<Pixels>>,
     }
 
     impl MeasuredPanel {
@@ -2997,6 +3052,7 @@ mod tests {
             cx.new(|cx| Self {
                 name,
                 focus_handle: cx.focus_handle(),
+                min_size: None,
             })
         }
     }
@@ -3004,6 +3060,10 @@ mod tests {
     impl Panel for MeasuredPanel {
         fn panel_name(&self) -> &'static str {
             self.name
+        }
+
+        fn min_size(&self, _: &App) -> Option<Size<Pixels>> {
+            self.min_size
         }
     }
 
@@ -3026,6 +3086,225 @@ mod tests {
         for _ in 0..frames {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
+    }
+
+    fn center_sizes(area: &Entity<DockArea>, cx: &mut VisualTestContext) -> Vec<f32> {
+        let state = cx.read(|cx| area.read(cx).dump(cx));
+        let PanelInfo::Stack { sizes, .. } = state.center.info else {
+            panic!("the center writes a stack");
+        };
+        sizes.iter().map(|size| size.as_f32().round()).collect()
+    }
+
+    #[gpui::test]
+    fn a_slot_held_at_its_minimum_takes_the_room_from_its_neighbour(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(600.), px(1000.)));
+        cx.update(|window, cx| {
+            let upper = MeasuredPanel::new("upper", cx);
+            let lower = MeasuredPanel::new("lower", cx);
+            lower.update(cx, |lower, _| {
+                lower.min_size = Some(size(px(0.), px(380.)));
+            });
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::v_split()
+                        .child(DockLayout::tabs().panel(upper), Some(px(600.)))
+                        .child(DockLayout::tabs().panel(lower), Some(px(400.))),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        draw_frames(cx, 3);
+
+        for (container, expected) in [(700., [320., 380.]), (1000., [600., 400.])] {
+            cx.simulate_resize(size(px(600.), px(container)));
+            cx.run_until_parked();
+            draw_frames(cx, 3);
+            let heights = ["upper", "lower"]
+                .map(|name| cx.debug_bounds(name).unwrap().size.height.as_f32().round());
+            assert_eq!(heights, expected, "in {container}px");
+        }
+    }
+
+    #[gpui::test]
+    fn an_unconstrained_slot_is_measured_again_after_an_edit(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        let gamma = cx.update(|window, cx| {
+            let alpha = TestPanel::new("Alpha", cx);
+            let beta = TestPanel::new("Beta", cx);
+            let gamma = TestPanel::new("Gamma", cx);
+            area.update(cx, |area, cx| {
+                area.set_center(
+                    DockLayout::h_split()
+                        .child(DockLayout::tabs().panel(alpha), Some(px(200.)))
+                        .child(DockLayout::tabs().panel(beta), None)
+                        .child(DockLayout::tabs().panel(gamma.clone()), None),
+                    window,
+                    cx,
+                );
+            });
+            gamma
+        });
+        cx.run_until_parked();
+        draw_frames(cx, 3);
+        assert_eq!(center_sizes(&area, cx), [200., 400., 400.]);
+
+        cx.update(|window, cx| area.update(cx, |area, cx| area.remove_panel(gamma, window, cx)));
+        cx.run_until_parked();
+        draw_frames(cx, 3);
+        assert_eq!(center_sizes(&area, cx), [200., 800.]);
+
+        cx.simulate_resize(size(px(1500.), px(600.)));
+        cx.run_until_parked();
+        draw_frames(cx, 3);
+        assert_eq!(center_sizes(&area, cx), [300., 1200.]);
+    }
+
+    #[gpui::test]
+    fn a_drag_beside_a_hidden_panel_keeps_the_hidden_panels_size(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(1200.), px(600.)));
+        cx.update(|window, cx| {
+            let mut layout = DockLayout::h_split();
+            for (name, width) in [("A", 300.), ("B", 200.), ("C", 500.), ("D", 200.)] {
+                let panel = TestPanel::new(name, cx);
+                panel.update(cx, |panel, cx| panel.set_visible(name != "B", cx));
+                layout = layout.child(DockLayout::tabs().panel(panel), Some(px(width)));
+            }
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        cx.run_until_parked();
+        draw_frames(cx, 3);
+
+        let tree_sizes = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let root = area.read(cx).layout(DockPlacement::Center).unwrap().root();
+                let PaneRef::Split { sizes, .. } = root.kind() else {
+                    panic!("the center root is a split");
+                };
+                (root.id(), sizes.to_vec())
+            })
+        };
+        let (root, before) = tree_sizes(cx);
+        let split = cx.read(|cx| area.read(cx).splits[&root].entity.clone());
+        cx.update(|window, cx| {
+            split.update(cx, |split, cx| split.resize_panel(2, px(650.), window, cx));
+        });
+        cx.run_until_parked();
+
+        let (_, after) = tree_sizes(cx);
+        assert_ne!(after, before, "the drag reached the tree");
+        assert_eq!(after[..2], [Some(px(300.)), Some(px(200.))]);
+    }
+
+    #[gpui::test]
+    fn a_dock_resizes_into_the_room_of_a_closed_opposite_dock(cx: &mut TestAppContext) {
+        let (area, cx) = setup(cx);
+        cx.simulate_resize(size(px(1200.), px(700.)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                for (placement, width) in
+                    [(DockPlacement::Left, 200.), (DockPlacement::Right, 500.)]
+                {
+                    let layout = DockLayout::tabs().panel(TestPanel::new("Side", cx));
+                    area.set_dock(placement, layout, window, cx);
+                    area.set_dock_size(placement, px(width), window, cx);
+                }
+                area.toggle_dock(DockPlacement::Right, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw_frames(cx, 2);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.resize_dock(DockPlacement::Left, point(px(1190.), px(10.)), window, cx);
+                assert_eq!(area.dock_size(DockPlacement::Left), Some(px(1100.)));
+
+                area.toggle_dock(DockPlacement::Right, window, cx);
+                assert_eq!(area.dock_size(DockPlacement::Right), Some(px(500.)));
+                assert_eq!(area.dock_size(DockPlacement::Left), Some(px(600.)));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn placing_a_panel_the_dock_holds_moves_it(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        cx.run_until_parked();
+        drain(&log);
+        let group = child_node(&area, 0, cx);
+        let [alpha, beta] = [panel_id_of(&panels[0]), panel_id_of(&panels[1])];
+        let held = |placement, cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let tree = area.read(cx).layout(placement).unwrap();
+                tree.panels().collect::<Vec<_>>()
+            })
+        };
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.split_at(group, beta, Placement::Right, window, cx)
+            });
+        });
+        assert_eq!(held(DockPlacement::Center, cx), [alpha, beta]);
+
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.add_panel(panels[1].clone(), DockPlacement::Left, None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(held(DockPlacement::Center, cx), [alpha]);
+        assert_eq!(held(DockPlacement::Left, cx), [beta]);
+        assert!(!drain(&log).contains(&("Beta", PanelSignal::Removed)));
+    }
+
+    #[gpui::test]
+    fn a_load_tells_reused_panels_only_what_changed(cx: &mut TestAppContext) {
+        let log = log_of();
+        let (area, panels, cx) = one_group(&log, &["Alpha", "Beta"], None, cx);
+        cx.update(|_, cx| {
+            for (name, panel) in ["Alpha", "Beta"].into_iter().zip(panels) {
+                crate::dock::registry::register_panel(cx, name, move |_, _, _| {
+                    Arc::new(panel.clone()) as Arc<dyn PanelView>
+                });
+            }
+        });
+        cx.run_until_parked();
+        let node = child_node(&area, 0, cx);
+        cx.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_in(node, window, cx)));
+        cx.run_until_parked();
+        drain(&log);
+
+        let mut state = cx.read(|cx| area.read(cx).dump(cx));
+        state.center.children[0].info = PanelInfo::tabs(1);
+        let load = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                area.update(cx, |area, cx| area.load(state.clone(), window, cx).unwrap())
+            });
+            cx.run_until_parked();
+        };
+
+        load(cx);
+        let mut seen = drain(&log);
+        seen.retain(|(_, signal)| *signal != PanelSignal::Added);
+        assert_eq!(seen.len(), 3, "got {seen:?}");
+        for expected in [
+            ("Alpha", PanelSignal::Zoomed(false)),
+            ("Alpha", PanelSignal::Active(false)),
+            ("Beta", PanelSignal::Active(true)),
+        ] {
+            assert!(seen.contains(&expected), "got {seen:?}");
+        }
+
+        load(cx);
+        assert!(drain_active(&log).is_empty());
     }
 
     /// Switching a tab edits one group, yet `commit` reconciles every

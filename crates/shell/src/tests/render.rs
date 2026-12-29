@@ -10750,6 +10750,61 @@ export default class Toolbar extends View {
     );
 }
 
+#[gpui::test]
+fn moving_straight_onto_a_later_trigger_shows_its_tooltip(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { v_flex, Button } from "gpui-base";
+
+export default class Toolbar extends View {
+  render(cx) {
+    return v_flex()
+      .w(400)
+      .h(400)
+      .child(Button.new("save").w(300).h(40).tooltip("Save").child("Save"))
+      .child(Button.new("open").w(300).h(40).tooltip("Open").child("Open"));
+  }
+}
+"#;
+    let view_type = runtime.load_source("toolbar.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let (_root, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let overlay = context
+        .update(|window, cx| crate::root::ShellRoot::tooltip_overlay(window, cx))
+        .expect("a ShellRoot owns its window's tooltip layer");
+    let changes = Rc::new(Cell::new(0usize));
+    let counter = Rc::clone(&changes);
+    let _subscription =
+        context.update(|_, cx| cx.observe(&overlay, move |_, _| counter.set(counter.get() + 1)));
+    let mut rest_at = |y: f32, millis: u64| {
+        context.simulate_mouse_move(point(px(20.), px(y)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(millis));
+        context.run_until_parked();
+        changes.get()
+    };
+
+    assert_eq!(rest_at(20., 100), 0);
+    assert_eq!(rest_at(60., 600), 1, "the pending tooltip was cancelled");
+    assert_eq!(rest_at(20., 400), 2);
+    assert_eq!(rest_at(60., 400), 3, "the shown tooltip was hidden again");
+    assert_eq!(rest_at(300., 400), 4, "leaving both triggers must hide it");
+}
+
 /// A tooltip that is not a string is refused where it was written.
 ///
 /// Coercing it, or dropping it, would leave an element that looks tooltipped

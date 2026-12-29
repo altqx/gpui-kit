@@ -9,7 +9,7 @@ use gpui_component_macros::IntoPlot;
 use crate::{
     ActiveTheme,
     plot::{
-        AxisLabelPlacement, AxisLabelSide, AxisText, Grid, Plot, PlotAppear, PlotAxis, PlotLabel,
+        AxisLabelPlacement, AxisText, Grid, Plot, PlotAppear, PlotAxis, PlotLabel,
         label::{TEXT_GAP, TEXT_HEIGHT, TEXT_SIZE, Text, measure_text_width},
         scale::{PlotValue, Scale, ScaleBand, ScaleLinear},
         shape::{Bar, BarAlignment},
@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP,
-    build_band_labels, caller_id, format_tick, labeled_items, value_axis_gap,
+    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TickFormat, TooltipContent, VALUE_AXIS_GAP, band_datum,
+    caller_id, format_tick, labeled_items, value_axis_gap,
 };
 
 /// How much the bars away from the hovered one fade, as a share of their opacity.
@@ -673,6 +673,7 @@ where
             let f = value_fn(v).to_f32().unwrap_or(0.);
             (lo.min(f), hi.max(f))
         });
+        let hi = if lo == hi { 1. } else { hi };
         nice_extent(lo, hi, self.value_tick_count)
     }
 
@@ -704,17 +705,24 @@ where
             return (0., 0.);
         };
         let font_size = px(TEXT_SIZE);
-        let band_gap = if self.label_axis {
-            self.data
-                .iter()
-                .map(|v| {
-                    let s: SharedString = band_fn(v).into();
-                    measure_text_width(&s, font_size, window)
-                })
-                .fold(0f32, f32::max)
-                + TEXT_GAP * 2.
+        let is_negative = |v: &T| {
+            self.value
+                .as_ref()
+                .is_some_and(|value| value(v) < V::zero())
+        };
+        let (band_gap, negative_label_gap) = if self.label_axis {
+            let (widest, widest_negative) =
+                self.data
+                    .iter()
+                    .fold((0f32, 0f32), |(widest, widest_negative), v| {
+                        let s: SharedString = band_fn(v).into();
+                        let width = measure_text_width(&s, font_size, window) + TEXT_GAP * 2.;
+                        let negative = if is_negative(v) { width } else { 0. };
+                        (widest.max(width), widest_negative.max(negative))
+                    });
+            (widest, widest_negative)
         } else {
-            0.
+            (0., 0.)
         };
         let value_end_gap = if let Some(label_fn) = self.label.as_ref() {
             self.data
@@ -725,7 +733,7 @@ where
         } else {
             TEXT_GAP * 4.
         };
-        (band_gap, value_end_gap)
+        (band_gap, value_end_gap.max(negative_label_gap))
     }
 
     /// The extent `(start, length)` of the bars along the value axis, which the
@@ -834,62 +842,43 @@ where
         // Draw band axis (with categorical labels).
         let mut axis = PlotAxis::new().stroke(cx.theme().border);
         if self.label_axis {
-            match alignment {
-                BarAlignment::Bottom | BarAlignment::Top => {
-                    axis = axis.x(zero_pixel);
-
-                    // Labels are placed one at a time rather than through
-                    // `x_label`, because a chart with negative values needs them
-                    // on either side of the zero line: each label goes on the side
-                    // its own bar leaves empty.
-                    let labeled =
-                        labeled_items(self.band_slots(), self.band_tick_count, self.tick_margin);
-                    let labels = self
-                        .data
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| labeled[*i])
-                        .filter_map(|(_, d)| {
-                            let band_x = band_scale.tick(&band_fn(d))?;
-                            let value = value_fn(d).to_f32().unwrap_or(0.);
-                            let label_y = if label_below_zero_line(value, alignment) {
-                                zero_pixel + TEXT_GAP
-                            } else {
-                                zero_pixel - TEXT_GAP - TEXT_SIZE
-                            };
-
-                            Some(
-                                Text::new(
-                                    band_fn(d).into(),
-                                    point(px(band_x + band_offset + band_width / 2.), px(label_y)),
-                                    cx.theme().muted_foreground,
-                                )
-                                .align(TextAlign::Center),
-                            )
-                        })
-                        .collect();
-                    PlotLabel::new(labels).paint(&bounds, window, cx);
-                }
-                BarAlignment::Left | BarAlignment::Right => {
-                    let labels = build_band_labels(
-                        &self.data,
-                        band_fn.as_ref(),
-                        &band_scale,
-                        band_width,
-                        &labeled_items(self.band_slots(), self.band_tick_count, self.tick_margin),
-                        cx.theme().muted_foreground,
-                    );
-                    let (side, align) = if matches!(alignment, BarAlignment::Left) {
-                        (AxisLabelSide::Start, TextAlign::Right)
-                    } else {
-                        (AxisLabelSide::End, TextAlign::Left)
-                    };
-                    axis = axis
-                        .y(zero_pixel)
-                        .y_label_side(side)
-                        .y_label(labels.into_iter().map(|t| t.align(align)));
-                }
+            if !is_horizontal {
+                axis = axis.x(zero_pixel);
             }
+
+            let labeled = labeled_items(self.band_slots(), self.band_tick_count, self.tick_margin);
+            let labels = self
+                .data
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| labeled[*i])
+                .filter_map(|(_, d)| {
+                    let center = band_scale.tick(&band_fn(d))? + band_offset + band_width / 2.;
+                    let value = value_fn(d).to_f32().unwrap_or(0.);
+                    let past_zero = label_past_zero_line(value, alignment);
+                    let (origin, align) = match (is_horizontal, past_zero) {
+                        (false, true) => (point(center, zero_pixel + TEXT_GAP), TextAlign::Center),
+                        (false, false) => (
+                            point(center, zero_pixel - TEXT_GAP - TEXT_SIZE),
+                            TextAlign::Center,
+                        ),
+                        (true, true) => (
+                            point(zero_pixel + TEXT_GAP, center - TEXT_SIZE / 2.),
+                            TextAlign::Left,
+                        ),
+                        (true, false) => (
+                            point(zero_pixel - TEXT_GAP, center - TEXT_SIZE / 2.),
+                            TextAlign::Right,
+                        ),
+                    };
+
+                    Some(
+                        Text::new(band_fn(d).into(), origin, cx.theme().muted_foreground)
+                            .align(align),
+                    )
+                })
+                .collect();
+            PlotLabel::new(labels).paint(&bounds, window, cx);
         }
         axis.paint(&plot_bounds, window, cx);
 
@@ -1047,12 +1036,14 @@ where
 
         if let Some(label) = self.label.as_ref() {
             let label = label.clone();
-            let text_align = match alignment {
-                BarAlignment::Bottom | BarAlignment::Top => TextAlign::Center,
-                BarAlignment::Left => TextAlign::Left,
-                BarAlignment::Right => TextAlign::Right,
-            };
+            let value_fn = value_fn.clone();
             bar = bar.label(move |d, p| {
+                let negative = value_fn(d) < V::zero();
+                let text_align = match (alignment, negative) {
+                    (BarAlignment::Bottom | BarAlignment::Top, _) => TextAlign::Center,
+                    (BarAlignment::Left, false) | (BarAlignment::Right, true) => TextAlign::Left,
+                    (BarAlignment::Left, true) | (BarAlignment::Right, false) => TextAlign::Right,
+                };
                 // A value label rides the end of its bar and fades in with it.
                 let color = label_color_fn
                     .as_ref()
@@ -1114,9 +1105,9 @@ where
         } else {
             position.x
         };
-        let index = band_scale.nearest_index(cursor_band.as_f32() - band_offset);
-        let d = self.data.get(index)?;
-        let center = band_scale.tick(&band_fn(d))? + band_offset + band_width / 2.;
+        let band = band_scale.nearest_index(cursor_band.as_f32() - band_offset);
+        let (index, tick) = band_datum(&self.data, band_fn.as_ref(), &band_scale, band)?;
+        let center = tick + band_offset + band_width / 2.;
 
         // Vertical bars: vertical crosshair at the bar's x. Horizontal bars: horizontal
         // crosshair at the bar's y. The box tracks the cursor either way.
@@ -1309,14 +1300,16 @@ fn clip_stops_to_bar(stops: [LinearColorStop; 2]) -> [LinearColorStop; 2] {
     [new_a, new_b]
 }
 
-/// Whether a vertical bar's category label belongs below the zero line.
+/// Whether a bar's category label belongs past the zero line: below it for a
+/// vertical bar, right of it for a horizontal one.
 ///
 /// A bar grows away from the zero line, so its label goes on the side the bar
 /// leaves empty. Which side that is flips with both the sign of the value and the
 /// alignment. A zero-length bar counts as positive, which puts its label in the
 /// axis gap rather than inside the plot.
-fn label_below_zero_line(value: f32, alignment: BarAlignment) -> bool {
-    (value < 0.) == (alignment == BarAlignment::Top)
+fn label_past_zero_line(value: f32, alignment: BarAlignment) -> bool {
+    let grows_away_from_origin = matches!(alignment, BarAlignment::Top | BarAlignment::Left);
+    (value < 0.) == grows_away_from_origin
 }
 
 /// `count` evenly spaced tick positions along the value axis.
@@ -1372,16 +1365,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_label_below_zero_line() {
+    fn test_label_past_zero_line() {
         // Bottom-aligned: positive bars grow up, leaving the space below free.
-        assert!(label_below_zero_line(5., BarAlignment::Bottom));
-        assert!(label_below_zero_line(0., BarAlignment::Bottom));
-        assert!(!label_below_zero_line(-5., BarAlignment::Bottom));
+        assert!(label_past_zero_line(5., BarAlignment::Bottom));
+        assert!(label_past_zero_line(0., BarAlignment::Bottom));
+        assert!(!label_past_zero_line(-5., BarAlignment::Bottom));
 
         // Top-aligned bars grow the other way, so the sides swap.
-        assert!(!label_below_zero_line(5., BarAlignment::Top));
-        assert!(!label_below_zero_line(0., BarAlignment::Top));
-        assert!(label_below_zero_line(-5., BarAlignment::Top));
+        assert!(!label_past_zero_line(5., BarAlignment::Top));
+        assert!(!label_past_zero_line(0., BarAlignment::Top));
+        assert!(label_past_zero_line(-5., BarAlignment::Top));
+
+        assert!(!label_past_zero_line(5., BarAlignment::Left));
+        assert!(label_past_zero_line(-5., BarAlignment::Left));
+        assert!(label_past_zero_line(5., BarAlignment::Right));
+        assert!(!label_past_zero_line(-5., BarAlignment::Right));
     }
 
     #[test]
@@ -1540,6 +1538,14 @@ mod tests {
         let band_scale = bars.band_scale(bounds).expect("bars have a band scale");
         let up = bars.bar_frame(&1., &band_scale, bounds).expect("a frame");
         let down = bars.bar_frame(&-2., &band_scale, bounds).expect("a frame");
+
+        let zeros = BarChart::new([0., 0.])
+            .band(|d: &f64| SharedString::from(format!("{d}")))
+            .value(|d: &f64| *d)
+            .min_length(2.);
+        let zeros_scale = zeros.band_scale(bounds).expect("bars have a band scale");
+        let stub = zeros.bar_frame(&0., &zeros_scale, bounds).expect("a frame");
+        assert_eq!(stub.size.height, 2.);
 
         // Both grow from zero: one up, one down twice as far.
         assert_eq!(up.origin.y + up.size.height, down.origin.y);

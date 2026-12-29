@@ -136,6 +136,42 @@ fn shift_click(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     window.render_frame(cx);
 }
 
+fn double_click_drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut App) {
+    let modifiers = Modifiers::default();
+    let move_to = |position, pressed_button| {
+        MouseMoveEvent {
+            position,
+            pressed_button,
+            modifiers,
+        }
+        .to_platform_input()
+    };
+    let press = MouseDownEvent {
+        position: from,
+        button: MouseButton::Left,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    }
+    .to_platform_input();
+    let release = MouseUpEvent {
+        position: to,
+        button: MouseButton::Left,
+        modifiers,
+        click_count: 2,
+    }
+    .to_platform_input();
+    for event in [
+        move_to(from, None),
+        press,
+        move_to(to, Some(MouseButton::Left)),
+        release,
+    ] {
+        window.dispatch_event(event, cx);
+        window.render_frame(cx);
+    }
+}
+
 fn assert_clipboard(cx: &mut App, expected: &str) {
     assert_eq!(
         cx.read_from_clipboard()
@@ -398,6 +434,39 @@ fn files_share_one_list_and_select_lines_in_their_own_file(cx: &mut TestAppConte
         assert_eq!(range.side(), DiffSide::Modified);
         window.within("review").press("secondary-c", cx);
         assert_clipboard(cx, "dos\n");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_text_drag_into_another_file_copies_to_the_end_of_its_own_file(cx: &mut TestAppContext) {
+    let documents = DiffFile::parse(
+        "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -1 +1 @@\n-one\n+uno\ndiff --git a/second.txt b/second.txt\n--- a/second.txt\n+++ b/second.txt\n@@ -1 +1 @@\n-two\n+dos\n",
+    )
+    .unwrap();
+    let (handle, _) = review_documents(cx, documents, None, DiffMode::Split, vec![]);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let source = |window: &mut Window, file: usize| {
+            window
+                .within(("diff-file", file))
+                .within(("new", 0usize))
+                .find("source")
+                .bounds()
+        };
+        let first = source(window, 0);
+        let second = source(window, 1);
+        window.drag(
+            point(first.left(), first.center().y),
+            point(second.right() - px(1.), second.center().y),
+            cx,
+        );
+        window.within("review").press("secondary-c", cx);
+        assert_clipboard(cx, "uno");
+
+        double_click_drag(window, second.center(), first.center(), cx);
+        window.within("review").press("secondary-c", cx);
+        assert_clipboard(cx, "dos");
     })
     .unwrap();
 }

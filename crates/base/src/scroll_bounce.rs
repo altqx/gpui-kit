@@ -261,6 +261,16 @@ impl State {
         self.suppressed_direction =
             (from_rest && self.physics.suppress_momentum).then(|| self.physics.offset().signum());
     }
+
+    fn end_drag(&mut self) -> bool {
+        self.short_drag_distance = None;
+        if !self.physics.is_dragging() {
+            return false;
+        }
+        self.release(false);
+        self.sampled_at = Some(Instant::now());
+        self.physics.offset() != 0.
+    }
 }
 
 // GPUI starts a normal touch pan only after its 8 px touch slop, but a touch
@@ -797,6 +807,13 @@ impl Element for ScrollBounce {
             let mut before = 0.;
             let mut allow_end_bounce = false;
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                let ended = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+                if ended && !hitbox.should_handle_scroll(window) {
+                    if state.borrow_mut().end_drag() {
+                        cx.notify(view);
+                    }
+                    return;
+                }
                 let ScrollDelta::Pixels(mut delta) = event.delta else {
                     if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         let mut state = state.borrow_mut();
@@ -821,9 +838,12 @@ impl Element for ScrollBounce {
                     .ongoing_scroll
                     .lock_axis(&mut delta, event.touch_phase);
                 if delta.x.abs() > delta.y.abs() {
+                    if ended && state.end_drag() {
+                        drop(state);
+                        cx.notify(view);
+                    }
                     return;
                 }
-                let ended = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
                 let mut scrolled = false;
                 let mut changed = false;
                 if phase == DispatchPhase::Capture {
@@ -1640,6 +1660,41 @@ mod tests {
         draw(cx);
         assert!(handle.offset().y < px(0.));
         assert_eq!(handle.bounds().origin.y, origin);
+    }
+
+    #[gpui::test]
+    fn sideways_and_outside_terminals_release_the_stretched_edge(cx: &mut TestAppContext) {
+        for (position, delta) in [
+            (point(px(100.), px(100.)), point(px(30.), px(0.))),
+            (point(px(600.), px(600.)), point(px(0.), px(0.))),
+        ] {
+            let mut app = cx.new_app();
+            let handle = ScrollHandle::new();
+            let (_, cx) = app.add_window_view({
+                let handle = handle.clone();
+                move |_, _| ScrollTest {
+                    handle,
+                    enabled: true,
+                }
+            });
+            draw(cx);
+            let origin = handle.bounds().origin.y;
+            scroll(cx, 100., TouchPhase::Started);
+            draw(cx);
+            assert!(handle.bounds().origin.y > origin);
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(delta),
+                touch_phase: TouchPhase::Ended,
+                ..Default::default()
+            });
+            scroll(cx, -400., TouchPhase::Moved);
+            assert_eq!(
+                handle.offset().y,
+                px(0.),
+                "a released edge ignores the momentum that follows"
+            );
+        }
     }
 
     #[gpui::test]

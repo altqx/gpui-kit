@@ -168,7 +168,7 @@ impl SkinShared {
     /// Redraw the area after a setting changed. The skin is not an entity, so
     /// nothing else would notice.
     fn notify(&self, cx: &mut App) {
-        _ = self.area.update(cx, |_, cx| cx.notify());
+        cx.notify(self.area.entity_id());
     }
 }
 

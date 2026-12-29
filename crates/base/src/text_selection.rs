@@ -14,11 +14,12 @@ use gpui::{
     EventEmitter, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
     InspectorElementId, IntoElement, LayoutId, LineLayout, LongPressEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextLayout,
+    ScrollEvent, ShapedGlyph, ShapedRun, SharedString, Style, Subscription, TextAlign, TextLayout,
     TouchDragEvent, TouchPhase, WeakEntity, Window, WrapBoundary, WrappedLineLayout, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::text::line_row_extent;
 use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view, caret_line_box,
@@ -383,6 +384,7 @@ pub struct TextSelectionRun {
     layout: TextLayout,
     /// The run's window-coordinate paint bounds.
     bounds: Bounds<Pixels>,
+    text_align: TextAlign,
     /// The boundary a triple-click drag snaps to in this run.
     triple_click: TripleClickSelection,
 }
@@ -402,6 +404,7 @@ impl TextSelectionRun {
             text: text.into(),
             layout,
             bounds,
+            text_align: TextAlign::Left,
             triple_click: TripleClickSelection::LogicalLine,
         }
     }
@@ -409,6 +412,11 @@ impl TextSelectionRun {
     /// Sets the run's logical order within the participant.
     pub const fn with_document_order(mut self, document_order: u64) -> Self {
         self.document_order = document_order;
+        self
+    }
+
+    pub const fn with_text_align(mut self, text_align: TextAlign) -> Self {
+        self.text_align = text_align;
         self
     }
 
@@ -512,6 +520,8 @@ fn selection_range_for_run(
             len: run.layout.len(),
             origin: run.layout.bounds().origin,
             line_height: run.layout.line_height(),
+            align: run.text_align,
+            align_width: run.layout.bounds().size.width,
             selection_bounds: None,
         },
         selection_start,
@@ -526,6 +536,8 @@ pub(crate) struct SelectionLayout<'a> {
     pub(crate) len: usize,
     pub(crate) origin: Point<Pixels>,
     pub(crate) line_height: Pixels,
+    pub(crate) align: TextAlign,
+    pub(crate) align_width: Pixels,
     pub(crate) selection_bounds: Option<Bounds<Pixels>>,
 }
 
@@ -762,12 +774,23 @@ fn cursor_is_monotonic(
     true
 }
 
+#[cfg(not(feature = "gpui-fast"))]
+fn bidi_row_range(line: &WrappedLineLayout, row_ix: usize) -> Option<Range<usize>> {
+    line.bidi_rows()?.get(row_ix).map(|row| row.range.clone())
+}
+
+#[cfg(feature = "gpui-fast")]
+fn bidi_row_range(_: &WrappedLineLayout, _: usize) -> Option<Range<usize>> {
+    None
+}
+
 struct RowGeometry<'a> {
     text: &'a str,
     line_start: usize,
     line_len: usize,
     clamped_line_end: usize,
     unwrapped: &'a LineLayout,
+    logical_range: Option<Range<usize>>,
     start: Option<WrapBoundary>,
     end: Option<WrapBoundary>,
     is_last_row: bool,
@@ -778,12 +801,18 @@ struct RowGeometry<'a> {
 
 impl<'a> RowGeometry<'a> {
     fn start_local(&self) -> usize {
+        if let Some(range) = &self.logical_range {
+            return range.start;
+        }
         self.start
             .and_then(|b| boundary_glyph(self.unwrapped, b))
             .map_or(0, |g| g.index)
     }
 
     fn end_local(&self) -> usize {
+        if let Some(range) = &self.logical_range {
+            return range.end;
+        }
         self.end
             .and_then(|b| boundary_glyph(self.unwrapped, b))
             .map_or(self.line_len, |g| g.index)
@@ -994,11 +1023,13 @@ pub(crate) fn project_selection_lines(
             line_len,
             clamped_line_end,
             unwrapped: &line.unwrapped_layout,
+            logical_range: bidi_row_range(line, row_ix),
             start: row_ix.checked_sub(1).map(|prev| line.wrap_boundaries[prev]),
             end: line.wrap_boundaries.get(row_ix).copied(),
             is_last_row: row_ix + 1 == row_count,
             has_newline,
-            origin_x: layout.origin.x,
+            origin_x: layout.origin.x
+                + line_row_extent(line, row_ix, layout.align, layout.align_width).0,
             line_height: layout.line_height,
         };
 
@@ -5206,6 +5237,8 @@ mod tests {
             len: text.len(),
             origin: point(px(10.), px(20.)),
             line_height: px(20.),
+            align: TextAlign::Left,
+            align_width: px(32.),
             selection_bounds: None,
         };
 
@@ -5303,6 +5336,62 @@ mod tests {
                     "row {row_ix} mismatch for {start:?}..{end:?}"
                 );
             }
+        }
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    #[test]
+    fn a_wrapped_row_ends_where_the_next_row_starts_in_right_to_left_text() {
+        use crate::text::test_fonts::{MONO, WideMonoTextSystem};
+
+        struct MixedText {
+            text: SharedString,
+            layout: Option<TextLayout>,
+        }
+
+        impl Render for MixedText {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let styled = StyledText::new(self.text.clone());
+                self.layout = Some(styled.layout().clone());
+                div()
+                    .w(px(90.))
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .child(styled)
+            }
+        }
+
+        let text = SharedString::from("aaa bbb שלוםה");
+        let mut cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            Arc::new(WideMonoTextSystem),
+        );
+        let view = cx.add_window({
+            let text = text.clone();
+            move |_, _| MixedText { text, layout: None }
+        });
+        cx.update_window(*view, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let layout = cx.update(|cx| view.read(cx).unwrap().layout.clone().unwrap());
+        assert_eq!(layout.line_layouts()[0].wrap_boundaries.len(), 1);
+
+        let run = text_run(0, text, layout.clone());
+        let origin = layout.bounds().origin;
+        let row_middle = |row: f32| origin.y + layout.line_height() * (row + 0.5);
+        let left = origin.x - px(4.);
+        for (start, end) in [
+            (
+                point(left, row_middle(0.)),
+                point(origin.x + px(400.), row_middle(0.)),
+            ),
+            (point(left, origin.y - px(5.)), point(left, row_middle(1.))),
+        ] {
+            let states =
+                project_ranges(Some(plain_snapshot(start, end)), std::slice::from_ref(&run));
+            assert_eq!(states.ranges(), &[Some(0..8)], "{start:?}..{end:?}");
         }
     }
 

@@ -106,17 +106,24 @@ struct InlineFlowFrameState {
     /// found; a fresh state per frame shaped every fragment again and left
     /// an entry in the table that nobody would take.
     fragment_states: Vec<Arc<Mutex<InlineState>>>,
-    /// What `layouts` were laid out from. A frame whose items or typography
-    /// differ starts over.
-    key: Option<FlowLayoutKey>,
-    /// The layouts of `key`, one per wrap width the flow was measured at,
-    /// least recently used first. A frame that changes nothing finds every
-    /// width here and wraps and shapes nothing; a resize replaces the
-    /// widths it changes, not the ones still measured.
-    layouts: Vec<Rc<InlineFlowLayout>>,
+    recent: Vec<Rc<KeyedLayouts>>,
 }
 
-/// How many wrap widths a flow keeps a layout for. In one frame taffy
+const KEYS_PER_FLOW: usize = 2;
+
+struct KeyedLayouts {
+    key: FlowLayoutKey,
+    layouts: Rc<RefCell<FlowLayouts>>,
+}
+
+/// The layouts of one key, one per wrap width the flow was measured at,
+/// least recently used first. A frame that changes nothing finds every
+/// width here and wraps and shapes nothing; a resize replaces the
+/// widths it changes, not the ones still measured.
+#[derive(Default)]
+struct FlowLayouts(Vec<Rc<InlineFlowLayout>>);
+
+/// How many wrap widths a key keeps a layout for. In one frame taffy
 /// measures a flow at up to four: unconstrained, at its max-content width,
 /// at its container's width and, in a box that shrinks to its text, at the
 /// width it shrinks to. The same document shown twice shares the first two
@@ -133,37 +140,46 @@ impl InlineFlowFrameState {
         self.fragment_states[fragment_ix].clone()
     }
 
-    /// Makes `key` the current one, dropping the layouts of another key.
-    fn set_key(&mut self, key: FlowLayoutKey) {
-        if !self
-            .key
-            .as_ref()
-            .is_some_and(|current| current.matches(&key))
-        {
-            self.layouts.clear();
-        }
-        self.key = Some(key);
+    fn set_key(&mut self, key: FlowLayoutKey) -> Rc<KeyedLayouts> {
+        let known = self
+            .recent
+            .iter()
+            .position(|recent| recent.key.matches(&key));
+        let layouts = match known {
+            Some(ix) => self.recent.remove(ix).layouts.clone(),
+            None => {
+                if self.recent.len() >= KEYS_PER_FLOW {
+                    self.recent.remove(0);
+                }
+                Rc::default()
+            }
+        };
+        let current = Rc::new(KeyedLayouts { key, layouts });
+        self.recent.push(current.clone());
+        current
     }
+}
 
+impl FlowLayouts {
     /// The layout at `wrap_width`, if the key was laid out there already,
     /// which becomes the most recently used.
     fn layout_at(&mut self, wrap_width: Option<Pixels>) -> Option<Rc<InlineFlowLayout>> {
         let ix = self
-            .layouts
+            .0
             .iter()
             .position(|layout| layout.wrap_width == wrap_width)?;
-        self.layouts[ix..].rotate_left(1);
-        self.layouts.last().cloned()
+        self.0[ix..].rotate_left(1);
+        self.0.last().cloned()
     }
 
     /// Keeps `layout` as the most recently used, in place of the least
     /// recently used when the flow has been measured at more widths than it
     /// keeps.
     fn push_layout(&mut self, layout: Rc<InlineFlowLayout>) {
-        if self.layouts.len() >= LAYOUTS_PER_FLOW {
-            self.layouts.remove(0);
+        if self.0.len() >= LAYOUTS_PER_FLOW {
+            self.0.remove(0);
         }
-        self.layouts.push(layout);
+        self.0.push(layout);
     }
 }
 
@@ -448,14 +464,14 @@ impl Element for InlineFlow {
             })
             .collect::<Vec<_>>();
         let objects = prepare_objects(&measure_items, &typography.text_style, window, cx);
-        frame_state.borrow_mut().set_key(FlowLayoutKey {
+        let keyed = frame_state.borrow_mut().set_key(FlowLayoutKey {
             items: measure_items,
             image_sizes,
             typography: typography.clone(),
         });
         let layout_state = InlineFlowLayoutState {
             typography: typography.clone(),
-            frame_state: frame_state.clone(),
+            frame_state,
             current: Rc::default(),
         };
         let current = layout_state.current.clone();
@@ -470,14 +486,13 @@ impl Element for InlineFlow {
                 } else {
                     None
                 };
-                let mut state = frame_state.borrow_mut();
-                if let Some(layout) = state.layout_at(wrap_width) {
+                let mut layouts = keyed.layouts.borrow_mut();
+                if let Some(layout) = layouts.layout_at(wrap_width) {
                     let size = layout.size;
                     *current.borrow_mut() = Some(layout);
                     return size;
                 }
-                let state = &mut *state;
-                let key = state.key.as_ref().expect("set by request_layout");
+                let key = &keyed.key;
                 let layout = window.with_rem_size(Some(typography.rem_size), |window| {
                     window.with_text_style(
                         Some(typography.text_style.subtract(&Default::default())),
@@ -497,7 +512,7 @@ impl Element for InlineFlow {
                 let size = layout.size;
                 let layout = Rc::new(layout);
                 *current.borrow_mut() = Some(layout.clone());
-                state.push_layout(layout);
+                layouts.push_layout(layout);
                 size
             }
         });
@@ -1745,6 +1760,7 @@ fn line_ranges(
         let spans = shaped_spans(flow, image_sizes, objects, text_style, &hard_line, window);
         let mut fragments = WrapFragments::new(wrap_fragments);
         let mut opportunities = None;
+        let text_end = hard_line.end - trailing_spaces(flow, &hard_line);
         let mut start = hard_line.start;
         while start < hard_line.end {
             fragments.start_line(start - hard_line.start);
@@ -1772,7 +1788,7 @@ fn line_ranges(
             // The wrapper can also break a rest that fits: kerning makes a
             // shaped run narrower than its summed characters. A table column
             // sized to its measured text would drop its last character.
-            if end < hard_line.end && spans.fit(start..hard_line.end, wrap_width) {
+            if end < hard_line.end && spans.fit(start..text_end.max(start), wrap_width) {
                 end = hard_line.end;
             }
             // For the same reason the wrapper can break before a word that
@@ -1803,6 +1819,16 @@ fn line_ranges(
     }
 
     ranges
+}
+
+fn trailing_spaces(flow: &FlowItems, hard_line: &Range<usize>) -> usize {
+    let Some((_, MeasureItem::Text { text, .. }, item)) = flow.over(hard_line).last() else {
+        return 0;
+    };
+    let start = hard_line.start.max(item.start) - item.start;
+    let end = hard_line.end.min(item.end) - item.start;
+    let text = &text[start..end];
+    text.len() - text.trim_end_matches(' ').len()
 }
 
 fn hanging_len(
@@ -2624,8 +2650,9 @@ mod tests {
         use super::super::FLOW_LAYOUTS;
         use crate::text::{TextView, TextViewState};
         use gpui::{
-            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-            Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+            AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+            ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext,
+            Window, div, px,
         };
 
         struct Answer {
@@ -2728,6 +2755,42 @@ mod tests {
             assert_bubbles_are_not_laid_out_again(vec![px(300.), px(220.)], cx);
         }
 
+        struct TwoSizes {
+            state: Entity<TextViewState>,
+        }
+
+        impl Render for TwoSizes {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let sized = |name: &'static str, size: Pixels| {
+                    div()
+                        .debug_selector(move || name.into())
+                        .w(px(300.))
+                        .text_size(size)
+                        .child(TextView::new(&self.state))
+                };
+                div()
+                    .child(sized("small", px(10.)))
+                    .child(sized("large", px(30.)))
+            }
+        }
+
+        #[gpui::test]
+        fn a_flow_shown_at_two_text_sizes_keeps_a_layout_for_each(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let (_, cx) = cx.add_window_view(|_, cx| TwoSizes {
+                state: cx.new(|cx| TextViewState::markdown("Call `foo` now.", cx)),
+            });
+            cx.run_until_parked();
+            draw(cx);
+            let small = cx.debug_bounds("small").unwrap().size.height;
+            let large = cx.debug_bounds("large").unwrap().size.height;
+            assert!(large > small * 2., "{small:?} and {large:?}");
+
+            let after_first_frame = layouts();
+            draw(cx);
+            assert_eq!(layouts(), after_first_frame, "a frame that changes nothing");
+        }
+
         #[gpui::test]
         fn a_flow_is_laid_out_again_at_another_width(cx: &mut TestAppContext) {
             cx.update(crate::init);
@@ -2781,7 +2844,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let mut state = InlineFlowFrameState::default();
+        let mut state = FlowLayouts::default();
         for width in 0..LAYOUTS_PER_FLOW {
             state.push_layout(measured_at(width));
         }
@@ -3807,6 +3870,37 @@ mod tests {
                         start = end;
                     }
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn a_line_ending_in_a_space_fits_its_own_max_content_width() {
+        use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
+        use gpui::{Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: px(10.).into(),
+            ..Default::default()
+        };
+        let code = InlineHighlight {
+            font_family: Some(MONO.into()),
+            ..Default::default()
+        };
+        window.update(|_, window, cx| {
+            for highlights in [vec![], vec![(4..6, code)]] {
+                let items = [MeasureItem::Text {
+                    text: "see a ".into(),
+                    links: Arc::default(),
+                    highlights: highlights.into(),
+                }];
+                let natural = layout_flow(&items, &[None], &style, None, window, cx).size;
+                let wrapped =
+                    layout_flow(&items, &[None], &style, Some(natural.width), window, cx).size;
+                assert_eq!(wrapped, natural);
             }
         });
     }

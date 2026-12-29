@@ -95,19 +95,15 @@ impl<T> Area<T> {
 
         let mut first_x_tick = None;
         let mut last_x_tick = None;
-        for (index, v) in self.data.iter().enumerate() {
-            if index == 0 {
-                first_x_tick = (self.x)(v);
-            }
-            if index == self.data.len() - 1 {
-                last_x_tick = (self.x)(v);
-            }
+        for v in &self.data {
             let x_tick = (self.x)(v);
             let y_tick = (self.y1)(v);
 
             if let (Some(x), Some(y)) = (x_tick, y_tick) {
                 let pos = origin_point(px(x), px(y), origin);
 
+                first_x_tick.get_or_insert(x);
+                last_x_tick = Some(x);
                 points.push(pos);
             }
         }

@@ -239,7 +239,15 @@ impl AlertDialog {
         self
     }
 
-    /// Sets the width of the alert dialog, defaults to 420px.
+    /// Sets the width of the alert dialog, defaults to 448px.
+    ///
+    /// See also [`Self::width`]
+    pub fn w(mut self, width: impl Into<Pixels>) -> Self {
+        self.base = self.base.w(width);
+        self
+    }
+
+    /// Sets the width of the alert dialog, defaults to 448px.
     pub fn width(mut self, width: impl Into<Pixels>) -> Self {
         self.base = self.base.width(width);
         self

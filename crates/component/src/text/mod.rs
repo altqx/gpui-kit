@@ -74,9 +74,12 @@ pub(crate) fn install_text_view_defaults(theme: &crate::Theme, cx: &mut gpui::Ap
         .with_inherit_text_color(true);
 
     #[cfg(any(feature = "tree-sitter", feature = "syntect"))]
-    let defaults = defaults.with_code_block_highlighter(component_code_block_highlighter(
-        theme.highlight_theme.clone(),
-    ));
+    let defaults = {
+        let highlight_theme = theme.highlight_theme.clone();
+        defaults.with_code_block_highlighter_provider(move || {
+            shared_code_block_highlighter(&highlight_theme)
+        })
+    };
 
     defaults.install(cx);
 }
@@ -90,8 +93,8 @@ pub(crate) fn component_code_block_highlighter(
 + 'static {
     move |block| {
         thread_local! {
-            static HIGHLIGHTERS: RefCell<HashMap<gpui::SharedString, SyntaxHighlighter>> =
-                RefCell::new(HashMap::new());
+            static HIGHLIGHTERS: RefCell<(u64, HashMap<gpui::SharedString, SyntaxHighlighter>)> =
+                RefCell::new((0, HashMap::new()));
         }
 
         let Some(lang) = block.lang() else {
@@ -99,15 +102,15 @@ pub(crate) fn component_code_block_highlighter(
         };
         let code = block.code();
         HIGHLIGHTERS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let highlighter = cache
+            let (cached_generation, highlighters) = &mut *cache.borrow_mut();
+            let generation = LanguageRegistry::singleton().generation();
+            if *cached_generation != generation {
+                *cached_generation = generation;
+                highlighters.clear();
+            }
+            let highlighter = highlighters
                 .entry(lang.clone())
                 .or_insert_with(|| SyntaxHighlighter::new(lang.as_ref()));
-            if let Some(config) = LanguageRegistry::singleton().language(lang.as_ref())
-                && highlighter.language() != &config.name
-            {
-                *highlighter = SyntaxHighlighter::new(lang.as_ref());
-            }
 
             let old_end_byte = highlighter.text().len();
             let old_end_position = highlighter.text().offset_to_point(old_end_byte);
@@ -121,7 +124,9 @@ pub(crate) fn component_code_block_highlighter(
                 new_end_position: code_rope.offset_to_point(code.len()),
             };
             highlighter.update_input(Some(edit), &code_rope, None);
-            highlighter.styles(&(0..code.len()), highlight_theme.as_ref())
+            let range = 0..code.len();
+            highlighter.parse_all_deferred_injections(&range);
+            highlighter.styles(&range, highlight_theme.as_ref())
         })
     }
 }
@@ -191,7 +196,7 @@ fn shared_code_block_highlighter_at(
         Vec<(Arc<HighlightTheme>, Arc<SharedCodeBlockHighlighter>)>,
     );
 
-    const CAPACITY: usize = 4;
+    const CAPACITY: usize = 5;
     thread_local! {
         static SHARED: RefCell<SharedHighlighters> = const { RefCell::new((0, Vec::new())) };
     }
@@ -340,6 +345,24 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "tree-sitter-languages")]
+        #[test]
+        fn a_block_with_many_injections_is_highlighted_to_its_end() {
+            const FENCES: usize = 800;
+            let code = (0..FENCES)
+                .map(|i| format!("```rust\nfn function_{i}() {{}}\n```\n"))
+                .collect::<String>();
+            let last = code.rfind("fn function_").unwrap();
+            let theme = HighlightTheme::default_light();
+            let keyword = theme.style("keyword").and_then(|style| style.color);
+
+            let block = CodeBlock::from_code(code, Some("markdown"));
+            let styles = super::super::component_code_block_highlighter(theme)(&block);
+
+            assert!(keyword.is_some());
+            assert_eq!(color_at(&styles, last..last + 2), keyword);
+        }
+
         #[test]
         fn shared_highlighter_is_reused_for_the_same_theme() {
             // An explicit generation, so registrations by tests running in
@@ -410,6 +433,60 @@ mod tests {
         cx.update(|cx| {
             assert!(gpui_base::TextViewDefaults::global(cx).has_code_block_highlighter());
         });
+    }
+
+    #[cfg(feature = "tree-sitter")]
+    #[gpui::test]
+    fn a_painted_code_block_is_highlighted_once_its_grammar_is_registered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use gpui::{IntoElement, ParentElement as _, Render};
+
+        use crate::{
+            ActiveTheme as _,
+            highlighter::{LanguageConfig, LanguageRegistry},
+        };
+
+        const LANGUAGE: &str = "late-grammar-test";
+
+        struct CodeView;
+
+        impl Render for CodeView {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div()
+                    .text_color(cx.theme().foreground)
+                    .child(super::markdown(format!("```{LANGUAGE}\n42\n```")))
+            }
+        }
+
+        cx.update(crate::init);
+        let registry = LanguageRegistry::singleton();
+        registry.register(LANGUAGE, &LanguageConfig::plain(LANGUAGE));
+        let (view, cx) = cx.add_window_view(|_, _| CodeView);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let parsed = Arc::new(AtomicBool::new(false));
+        registry.register_parser_factory(LANGUAGE, {
+            let parsed = parsed.clone();
+            Arc::new(move || {
+                parsed.store(true, Ordering::Relaxed);
+                Ok((
+                    tree_sitter::Parser::new(),
+                    tree_sitter_json::LANGUAGE.into(),
+                ))
+            })
+        });
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(parsed.load(Ordering::Relaxed));
     }
 
     #[test]

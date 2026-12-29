@@ -89,7 +89,7 @@ impl SettingFieldRender for NumberField {
                         .max(num_options.max)
                 });
                 let _subscriptions = vec![cx.subscribe_in(&input, window, {
-                    move |state: &mut State, input, event: &InputEvent, _window, cx| match event {
+                    move |state: &mut State, input, event: &InputEvent, window, cx| match event {
                         InputEvent::Change => {
                             input.update(cx, |input, cx| {
                                 let text = input.value();
@@ -106,6 +106,13 @@ impl SettingFieldRender for NumberField {
                                     let clamped = parsed.clamp(num_options.min, num_options.max);
                                     set_value(clamped, cx);
                                     state.initial_value = clamped;
+                                }
+                            });
+                        }
+                        InputEvent::Blur => {
+                            input.update(cx, |input, cx| {
+                                if input.value().parse::<f64>().is_err() {
+                                    input.set_value(state.initial_value.to_string(), window, cx);
                                 }
                             });
                         }

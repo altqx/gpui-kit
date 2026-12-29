@@ -4,7 +4,7 @@ use gpui::Pixels;
 
 use crate::Placement;
 
-use super::node::{NodeId, NodeKind, PaneNode, PanelId};
+use super::node::{NodeId, NodeKind, PaneNode, PaneRef, PanelId};
 use super::tree::PaneTree;
 
 /// Where a panel should land.
@@ -44,7 +44,10 @@ impl EditResult {
 
 impl PaneTree {
     pub fn insert_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
-        self.edit(|tree| tree.apply_insert(panel, target))
+        if !self.can_insert(&target) {
+            return EditResult::default();
+        }
+        self.move_panel(panel, target)
     }
 
     pub fn remove_panel(&mut self, panel: PanelId) -> EditResult {
@@ -55,6 +58,14 @@ impl PaneTree {
     /// perspective, so the caller never fires `on_removed` for a drag.
     pub fn move_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
         self.edit(|tree| {
+            let target = match target {
+                InsertTarget::Tabs { node, ix, activate } => InsertTarget::Tabs {
+                    node,
+                    ix,
+                    activate: activate || tree.is_displayed_in(node, panel),
+                },
+                split => split,
+            };
             let detached = tree.detach_panel(panel);
             let inserted = tree.apply_insert(panel, target);
             detached || inserted
@@ -186,6 +197,22 @@ impl PaneTree {
 }
 
 impl PaneTree {
+    fn can_insert(&self, target: &InsertTarget) -> bool {
+        match target {
+            InsertTarget::Tabs { node, .. } => self
+                .find_node(*node)
+                .is_some_and(|node| matches!(node.kind(), PaneRef::Tabs { .. })),
+            InsertTarget::Split { node, .. } => self.find_node(*node).is_some(),
+        }
+    }
+
+    fn is_displayed_in(&self, node: NodeId, panel: PanelId) -> bool {
+        self.find_node(node).is_some_and(|node| match node.kind() {
+            PaneRef::Tabs { panels, active_ix } => panels.get(active_ix) == Some(&panel),
+            PaneRef::Split { .. } => false,
+        })
+    }
+
     /// Returns whether the panel actually landed. A target this tree cannot
     /// resolve — a stale node id, or one whose kind does not match the
     /// target — is a no-op rather than an error, and reports `false`.
@@ -399,6 +426,31 @@ mod tests {
         };
         assert_eq!(panels, [panel(1), panel(2)]);
         assert_eq!(active_ix, 0, "the displayed panel is left alone");
+    }
+
+    #[test]
+    fn reordering_a_group_keeps_its_displayed_panel_displayed() {
+        for (displayed, moved, ix) in [(0, 0, 2), (2, 2, 0), (1, 0, 2), (1, 2, 0)] {
+            let mut tree = PaneTree::new(RootKind::Split);
+            let before = [panel(1), panel(2), panel(3)];
+            let tabs = tree.push_tabs_for_test(tree.root().id(), before.to_vec());
+            tree.set_active(tabs, displayed);
+
+            tree.move_panel(
+                before[moved],
+                InsertTarget::Tabs {
+                    node: tabs,
+                    ix: Some(ix),
+                    activate: false,
+                },
+            );
+
+            let PaneRef::Tabs { panels, active_ix } = tree.find_node(tabs).unwrap().kind() else {
+                panic!()
+            };
+            assert_eq!(panels[ix], before[moved]);
+            assert_eq!(panels[active_ix], before[displayed]);
+        }
     }
 
     #[test]

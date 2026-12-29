@@ -1689,7 +1689,7 @@ fn parse_content(
 
     if options.append {
         // The appended text defines a footnote, whose references may come
-        // before it.
+        // before it, or continues an aligned `<div>`.
         if new_document.parses_whole() {
             return parse_whole_append(content, options);
         }
@@ -2547,6 +2547,31 @@ mod tests {
             "Intro with a note1 and another2.\nA paragraph.\nAfter the notes1.\n\
              The first note. ↩ ↩2\nThe second note. ↩\n"
         );
+    }
+
+    #[gpui::test]
+    fn streaming_an_aligned_div_matches_a_full_parse(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut text = "<div align=\"center\">\n\n# Title".to_string();
+        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        cx.run_until_parked();
+
+        for chunk in [
+            "\n\n<div>\n\nInner\n\n</div>",
+            "\n\nOuter\n\n</div>",
+            "\n\nBody",
+        ] {
+            text.push_str(chunk);
+            streamed.update(cx, |state, cx| state.push_str(chunk, cx));
+            cx.run_until_parked();
+
+            let parsed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+            cx.run_until_parked();
+            let blocks = |state: &Entity<TextViewState>, cx: &mut TestAppContext| {
+                state.read_with(cx, |state, _| state.parsed_content.document.blocks.clone())
+            };
+            assert_eq!(blocks(&streamed, cx), blocks(&parsed, cx));
+        }
     }
 
     #[gpui::test]

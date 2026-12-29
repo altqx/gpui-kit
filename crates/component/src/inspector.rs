@@ -66,8 +66,6 @@ struct InspectorEditor {
     state: Entity<EditorState>,
     /// Error to display from parsing the input, or if serialization errors somehow occur.
     error: Option<SharedString>,
-    /// Whether the editor is currently being edited.
-    editing: bool,
 }
 
 pub struct DivInspector {
@@ -134,13 +132,11 @@ impl DivInspector {
         let rust_state = InspectorEditor {
             state: rust_input_state,
             error: None,
-            editing: false,
         };
 
         let json_state = InspectorEditor {
             state: json_input_state,
             error: None,
-            editing: false,
         };
 
         Self {
@@ -161,16 +157,14 @@ impl DivInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Skip updating if the inspector ID hasn't changed
         if self.inspector_id.as_ref() == Some(&inspector_id) {
+            self.inspector_state = Some(state);
             return;
         }
 
         let initial_style = state.base_style.as_ref();
         self.initial_style = initial_style.clone();
-        self.json_state.editing = false;
         self.update_json_from_style(initial_style, window, cx);
-        self.rust_state.editing = false;
         let rust_style = self.update_rust_from_style(initial_style, window, cx);
         self.unconvertible_style = initial_style.subtract(&rust_style);
         self.inspector_id = Some(inspector_id);
@@ -179,16 +173,10 @@ impl DivInspector {
     }
 
     fn edit_json(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.json_state.editing {
-            self.json_state.editing = true;
-            return;
-        }
-
         match serde_json::from_str::<StyleRefinement>(code) {
             Ok(new_style) => {
                 self.json_state.error = None;
                 self.rust_state.error = None;
-                self.rust_state.editing = false;
                 let rust_style = self.update_rust_from_style(&new_style, window, cx);
                 self.unconvertible_style = new_style.subtract(&rust_style);
                 self.update_element_style(new_style, window, cx);
@@ -201,11 +189,6 @@ impl DivInspector {
     }
 
     fn edit_rust(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.rust_state.editing {
-            self.rust_state.editing = true;
-            return;
-        }
-
         let (new_style, diagnostics) = rust_to_style(self.unconvertible_style.clone(), code);
         self.rust_state.state.update(cx, |state, cx| {
             if let Some(set) = state.diagnostics_mut() {
@@ -215,7 +198,6 @@ impl DivInspector {
             cx.notify();
         });
         self.json_state.error = None;
-        self.json_state.editing = false;
         self.update_json_from_style(&new_style, window, cx);
         self.update_element_style(new_style, window, cx);
     }
@@ -239,14 +221,11 @@ impl DivInspector {
     }
 
     fn reset_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rust_state.editing = false;
         let rust_style = self.update_rust_from_style(&self.initial_style, window, cx);
         self.unconvertible_style = self.initial_style.subtract(&rust_style);
-        self.json_state.editing = false;
+        self.json_state.error = None;
         self.update_json_from_style(&self.initial_style, window, cx);
-        if let Some(state) = self.inspector_state.as_mut() {
-            *state.base_style = self.initial_style.clone();
-        }
+        self.update_element_style(self.initial_style.clone(), window, cx);
     }
 
     fn update_json_from_style(

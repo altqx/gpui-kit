@@ -213,6 +213,8 @@ pub use text::{
     TextViewMotion, TextViewPlugin, TextViewSelection, TextViewState, TextViewStyle, html,
     markdown, markdown_ast,
 };
+#[doc(hidden)]
+pub use text_boundary::word_range_at;
 pub use text_selection::{
     TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,
     TextSelectionEvent, TextSelectionHandle, TextSelectionLayer, TextSelectionProjection,
@@ -270,6 +272,7 @@ pub fn init(cx: &mut App) {
     sheet::init(cx);
     combobox::init(cx);
     color_picker::init(cx);
+    calendar::init(cx);
     select::init(cx);
     number_input::init(cx);
     time_field::init(cx);

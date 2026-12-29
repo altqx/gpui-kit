@@ -35,6 +35,13 @@ struct Drawn {
 }
 
 fn draw(text: &'static str, cells: f32) -> Drawn {
+    draw_with(text, cells, |harness, cx| Drawn {
+        area: harness.area.read(cx).last_layout.clone().unwrap(),
+        field: harness.field.read(cx).last_layout.clone().unwrap(),
+    })
+}
+
+fn draw_with<R>(text: &'static str, cells: f32, read: impl FnOnce(&Harness, &gpui::App) -> R) -> R {
     let fonts = Arc::new(WideMonoTextSystem);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts);
     cx.update(crate::init);
@@ -49,11 +56,7 @@ fn draw(text: &'static str, cells: f32) -> Drawn {
     let mut cx = VisualTestContext::from_window(window.into(), &cx);
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
-        let harness = harness.read(cx);
-        Drawn {
-            area: harness.area.read(cx).last_layout.clone().unwrap(),
-            field: harness.field.read(cx).last_layout.clone().unwrap(),
-        }
+        read(harness.read(cx), cx)
     })
 }
 
@@ -96,6 +99,10 @@ fn boxes(layout: &LastLayout, range: Range<usize>) -> Vec<Vec<(f32, f32)>> {
 #[test]
 fn arabic_text_reads_from_the_right() {
     let Drawn { area, field } = draw("سلام\nx", 30.);
+    let first_letters = draw_with("سلام", 30., |harness, cx| {
+        harness.field.read(cx).range_to_bounds(&(0..4)).unwrap()
+    });
+    assert_eq!(first_letters.size.width, CELL * 2.);
     for layout in [&area, &field] {
         assert_eq!(carets(layout, 0, &[0, 2, 8]), [4., 3., 0.]);
         assert_eq!(clicks(layout, 0, &[9., 2.9, -1.]), [0, 2, 8]);
@@ -104,6 +111,68 @@ fn arabic_text_reads_from_the_right() {
     }
     assert_eq!(field.lines[0].closest_index_for_x(CELL * 9., &field), 0);
     assert_eq!(boxes(&area, 0..9), [[(-1., 4.)]], "with its line break");
+
+    let columns_past_right_edge = |line: usize| {
+        let line = &area.lines[line];
+        let right = line.row_x(0, area.content_width) + line.wrapped_lines[0].width;
+        line.columns_past_line_end(point(right + CELL * 5., px(0.)), &area)
+    };
+    assert_eq!([0, 1].map(columns_past_right_edge), [0, 5]);
+}
+
+#[test]
+fn tokens_and_whitespace_marks_follow_right_to_left_text() {
+    let fonts = Arc::new(WideMonoTextSystem);
+    let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts);
+    cx.update(|cx| {
+        let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+        let shape = |text: &'static str| {
+            let run = TextRun {
+                len: text.len(),
+                font: gpui::font(MONO),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            system.shape_line(text.into(), CELL, &[run], None)
+        };
+        let fragment = |range, x, width, text| crate::input::display_map::InlineFragment {
+            range,
+            x,
+            width,
+            text,
+            cells: None,
+            caret_before: false,
+        };
+        let row = InputLine::inline(
+            "@aسلام".into(),
+            vec![
+                fragment(0..2, px(0.), px(20.), None),
+                fragment(2..10, px(20.), px(40.), Some(shape("سلام"))),
+            ],
+        );
+        let carets = [2, 4, 10].map(|ix| row.x_for_index(ix));
+        assert_eq!(carets, [px(60.), px(50.), px(20.)]);
+        let clicks = [90., 49., 21.].map(|x| row.closest_index_for_x(px(x)));
+        assert_eq!(clicks, [2, 4, 10]);
+        assert_eq!(row.x_spans(0..6)[..], [px(0.)..px(20.), px(40.)..px(60.)]);
+        assert_eq!(row.x_spans(0..10)[..], [px(0.)..px(60.)]);
+
+        let words = InputLine::from(shape("سلام سلام"));
+        assert_eq!(words.x_range_for_chars(8..9), (px(40.), px(50.)));
+    });
+}
+
+#[test]
+fn wrapped_rows_of_an_indented_arabic_paragraph_are_indented_from_the_right() {
+    let Drawn { area, .. } = draw("    سلام سلام سلام", 12.);
+    let line = &area.lines[0];
+    assert_eq!(line.wrapped_lines.len(), 3);
+    for row in 1..3 {
+        let right = row_left(&area, row) + line.wrapped_lines[row].width;
+        assert_eq!(right, area.content_width - CELL * 4.);
+    }
 }
 
 #[test]

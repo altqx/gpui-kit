@@ -188,7 +188,7 @@ impl ValueExtent {
 /// the top `padding`.
 ///
 /// A pinned `domain` maps its ends onto that range; otherwise the scale fits
-/// `values` from zero.
+/// `values` from zero, up to one when they are all zero.
 pub(crate) fn point_value_scale<Y>(
     values: impl IntoIterator<Item = Y>,
     domain: Option<(Y, Y)>,
@@ -200,7 +200,13 @@ where
 {
     let domain: Vec<Y> = match domain {
         Some((min, max)) => vec![min, max],
-        None => values.into_iter().chain(Some(Y::zero())).collect(),
+        None => {
+            let mut values: Vec<Y> = values.into_iter().chain(Some(Y::zero())).collect();
+            if values.iter().all(|v| v.is_zero()) {
+                values.push(Y::one());
+            }
+            values
+        }
     };
     let (lo, hi) = domain
         .iter()
@@ -617,7 +623,7 @@ where
         .collect()
 }
 
-/// Build axis labels for band-based scales (`BarChart`, `CandlestickChart`).
+/// Build axis labels for band-based scales (`CandlestickChart`).
 ///
 /// Band scales place items in evenly sized bands. The returned `tick`
 /// coordinate is the centre of each band along the band axis; the caller
@@ -647,6 +653,32 @@ where
             })
         })
         .collect()
+}
+
+pub(crate) fn band_datum<T, X>(
+    data: &[T],
+    x_fn: &dyn Fn(&T) -> X,
+    x_scale: &ScaleBand<X>,
+    band_index: usize,
+) -> Option<(usize, f32)>
+where
+    X: Eq + Hash,
+{
+    data.iter()
+        .enumerate()
+        .skip(band_index)
+        .find_map(|(index, d)| {
+            let tick = x_scale.tick(&x_fn(d))?;
+            (x_scale.nearest_index(tick) == band_index).then_some((index, tick))
+        })
+}
+
+pub(crate) fn set_series<P>(props: &mut Vec<Option<P>>, series_count: usize, value: P) {
+    let ix = series_count.saturating_sub(1);
+    if props.len() <= ix {
+        props.resize_with(ix + 1, || None);
+    }
+    props[ix] = Some(value);
 }
 
 #[cfg(test)]
@@ -825,6 +857,30 @@ mod tests {
         let (_, extent) = point_value_scale([0.], Some((100., 200.)), 100., (0., 0.));
         assert_eq!(extent.value_at(0.), 200.);
         assert_eq!(extent.position_of(150.), Some(50.));
+    }
+
+    #[test]
+    fn a_repeated_band_value_does_not_shift_later_bands() {
+        use super::band_datum;
+        use crate::plot::scale::ScaleBand;
+
+        let data = ["Mon", "Mon", "Tue"];
+        let scale = ScaleBand::new(data, [0., 90.]).band_count(3);
+        let datum = |band| band_datum(&data, &|d: &&'static str| *d, &scale, band);
+
+        assert_eq!(datum(0), Some((0, 0.)));
+        assert_eq!(datum(1), Some((2, 30.)));
+        assert_eq!(datum(2), None);
+    }
+
+    #[test]
+    fn an_all_zero_series_sits_on_the_baseline() {
+        use super::point_value_scale;
+        use crate::plot::scale::Scale as _;
+
+        let (scale, extent) = point_value_scale([0., 0.], None, 110., (10., 0.));
+        assert_eq!(scale.tick(&0.), Some(110.));
+        assert_eq!(extent.position_of(0.), Some(110.));
     }
 
     /// Unset, the tooltip reads the chart's own title and the raw number;

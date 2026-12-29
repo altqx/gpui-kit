@@ -146,9 +146,13 @@ impl ColorPicker {
             .hover(|this| this.border_color(color.darken(0.3)).bg(color.lighten(0.1)))
             .active(|this| this.border_color(color.darken(0.5)).bg(color.darken(0.2)))
             .on_hover(move |color, entered, window, cx| {
-                if entered {
-                    hover_state.update(cx, |state, cx| state.preview_color(color, window, cx));
-                }
+                hover_state.update(cx, |state, cx| {
+                    if entered {
+                        state.preview_color(color, window, cx);
+                    } else if state.preview() == Some(color) {
+                        state.clear_preview(window, cx);
+                    }
+                });
             })
             .on_click(move |color, _, window, cx| {
                 click_state.update(cx, |state, cx| state.select_color(color, window, cx));
@@ -160,7 +164,7 @@ impl ColorPicker {
             .update(cx, |state, cx| state.sync_pending_value(window, cx));
 
         let active_tab = self.state.read(cx).active_tab();
-        let (slider_color, hovered_color) = {
+        let (slider_color, preview_color) = {
             let state = self.state.read(cx);
             let slider_color = state
                 .displayed_color()
@@ -191,23 +195,24 @@ impl ColorPicker {
                     .render_slider_tab_panel(slider_color, cx)
                     .into_any_element(),
             })
-            .when_some(hovered_color, |this, hovered_color| {
-                this.child(Separator::horizontal()).child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .bg(hovered_color)
-                                .flex_shrink_0()
-                                .border_1()
-                                .border_color(hovered_color.darken(0.2))
-                                .size_5()
-                                .rounded(cx.theme().radius),
-                        )
-                        .child(Input::new(self.state.read(cx).hex_input()).small().px_2p5()),
-                )
-            })
+            .child(Separator::horizontal())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .when_some(preview_color, |this, color| {
+                                this.bg(color).border_color(color.darken(0.2))
+                            })
+                            .size_5()
+                            .rounded(cx.theme().radius),
+                    )
+                    .child(Input::new(self.state.read(cx).hex_input()).small().px_2p5()),
+            )
     }
 
     fn render_palette_panel(&self, cx: &mut App) -> impl IntoElement {
@@ -497,16 +502,22 @@ impl RenderOnce for ColorPicker {
                     .or_else(|| self.label.clone()),
                 |this, label| this.accessibility_label(label),
             )
-            .on_open_change(move |open, _, cx| {
-                open_state.update(cx, |state, cx| state.set_open(open, cx));
+            .on_open_change(move |open, window, cx| {
+                open_state.update(cx, |state, cx| {
+                    state.clear_preview(window, cx);
+                    state.set_open(open, cx);
+                });
             })
             .child(
                 Popover::new("popover")
                     .anchor(self.anchor)
                     .open(open)
                     .w_72()
-                    .on_open_change(move |open: &bool, _, cx| {
-                        popover_state.update(cx, |state, cx| state.set_open(*open, cx));
+                    .on_open_change(move |open: &bool, window, cx| {
+                        popover_state.update(cx, |state, cx| {
+                            state.clear_preview(window, cx);
+                            state.set_open(*open, cx);
+                        });
                     })
                     .when(self.field, |this| {
                         this.trigger_style(StyleRefinement::default().w_full())

@@ -1,6 +1,9 @@
 // @reference: https://d3js.org/d3-shape/arc
 
-use std::{f32::consts::PI, fmt::Debug};
+use std::{
+    f32::consts::{PI, TAU},
+    fmt::Debug,
+};
 
 use gpui::{Background, Bounds, Path, PathBuilder, Pixels, Point, Window, point, px};
 
@@ -8,6 +11,7 @@ use crate::plot::{PathCache, ShapeKey};
 
 const EPSILON: f32 = 1e-12;
 const HALF_PI: f32 = PI / 2.;
+const MIN_PAD_ANGLE: f32 = 0.0001;
 
 /// One slice of a [`Pie`](super::Pie): its datum and the angles it spans, in
 /// radians with 0 at 12 o'clock and positive angles proceeding clockwise.
@@ -91,10 +95,12 @@ impl Arc {
         let start_angle = arc.start_angle - HALF_PI;
         let end_angle = arc.end_angle - HALF_PI;
         let da = end_angle - start_angle;
-        let pad_angle = if da >= PI {
+        let pad_angle = if da >= TAU - MIN_PAD_ANGLE {
             // Leave some pad angle for full circle.
             // If not, the path start and end will be the same point.
-            0.0001
+            MIN_PAD_ANGLE
+        } else if da >= PI {
+            arc.pad_angle.max(MIN_PAD_ANGLE)
         } else {
             arc.pad_angle
         };
@@ -203,8 +209,10 @@ impl Arc {
             return false;
         }
 
-        // Screen angle -> pie angle (0 at 12 o'clock, clockwise), in [0, TAU).
-        let angle = (dy.atan2(dx) + HALF_PI).rem_euclid(2. * PI);
+        // Screen angle -> pie angle (0 at 12 o'clock, clockwise), in the turn
+        // that begins at the arc's start.
+        let angle = (dy.atan2(dx) + HALF_PI).rem_euclid(TAU);
+        let angle = angle + ((arc.start_angle - angle) / TAU).ceil() * TAU;
         (arc.start_angle..arc.end_angle).contains(&angle)
     }
 
@@ -321,5 +329,12 @@ mod tests {
         // 12 o'clock is the start of this arc, 6 o'clock the start of the next.
         assert!(arc.contains(&right_half, point(50., 20.), &bounds));
         assert!(!arc.contains(&right_half, point(50., 80.), &bounds));
+
+        for turns in [-1., 0., 1.] {
+            let top_left = ArcData::new(&(), 0, 1., turns * 2. * PI - HALF_PI, turns * 2. * PI);
+            assert!(arc.contains(&top_left, point(35., 35.), &bounds));
+            assert!(!arc.contains(&top_left, point(65., 35.), &bounds));
+            assert!(!arc.contains(&top_left, point(35., 65.), &bounds));
+        }
     }
 }

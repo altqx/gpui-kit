@@ -93,6 +93,7 @@ impl InputBaseState<EditorMode> {
                         return;
                     }
 
+                    editor.extras.context_menu_content.completion.open = false;
                     editor.extras.context_menu_content.code_action.items = code_actions;
                     editor.extras.context_menu_content.code_action.open = !editor
                         .extras

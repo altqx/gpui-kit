@@ -7,6 +7,7 @@ mod editor_seam;
 mod format;
 mod hit_test;
 mod inline;
+pub(crate) use inline::line_row_extent;
 #[cfg(test)]
 pub(crate) use inline::test_fonts;
 mod inline_element;

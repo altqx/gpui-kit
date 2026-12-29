@@ -219,7 +219,7 @@ where
 
                             if should_close {
                                 cx.emit(ComboboxEvent::Confirm(this.selected_values()));
-                                this.set_open(false, cx);
+                                this.close(window, cx);
                                 this.focus(window, cx);
                             }
 
@@ -254,7 +254,7 @@ where
                                 return;
                             }
                             cx.emit(ComboboxEvent::Confirm(this.selected_values()));
-                            this.set_open(false, cx);
+                            this.close(window, cx);
                             this.focus(window, cx);
                         });
                     }
@@ -397,10 +397,16 @@ where
     }
 
     /// Replace the underlying delegate (item data source).
-    pub fn set_items(&mut self, items: D, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.list.update(cx, |list, _| {
+    pub fn set_items(&mut self, items: D, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.list.update(cx, |list, cx| {
             list.delegate_mut().delegate = items;
+            let query = list.query_input.read(cx).value().trim().to_string();
+            if !query.is_empty() {
+                list.start_search(query, window, cx);
+            }
+            cx.notify();
         });
+        cx.notify();
     }
 
     /// Focus the trigger.
@@ -509,7 +515,7 @@ where
             });
 
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
-            self.set_open(false, cx);
+            self.close(window, cx);
             self.focus(window, cx);
         }
     }
@@ -521,18 +527,18 @@ where
             return;
         }
 
-        self.set_open(false, cx);
+        self.close(window, cx);
         cx.notify();
     }
 
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
 
-        self.set_open(!self.state.open, cx);
-
-        if self.state.open {
+        if !self.state.open {
+            self.set_open(true, cx);
             self.state.list.focus_handle(cx).focus(window, cx);
         } else {
+            self.close(window, cx);
             cx.emit(ComboboxEvent::Confirm(self.selected_values()));
             self.focus(window, cx);
         }
@@ -553,8 +559,37 @@ where
         cx.stop_propagation();
         cx.emit(ComboboxEvent::Confirm(self.selected_values()));
 
-        self.set_open(false, cx);
+        self.close(window, cx);
         self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.open {
+            cx.defer_in(window, Self::reset_query);
+        }
+        self.set_open(false, cx);
+    }
+
+    fn reset_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query(cx).is_empty() {
+            return;
+        }
+
+        self.state.clear_query(window, cx);
+
+        let delegate = &self.state.list.read(cx).delegate().delegate;
+        for (ix, item) in &mut self.state.selection {
+            if let Some(position) = delegate.position(item.value()) {
+                *ix = position;
+            }
+        }
+
+        let committed_ix = self.state.selection.first().map(|(ix, _)| *ix);
+        self.state.list.update(cx, |list, cx| {
+            list.set_selected_index(committed_ix, window, cx);
+        });
+        self.state.sync_snapshot(cx);
         cx.notify();
     }
 
@@ -632,6 +667,9 @@ where
     <D::Item as SearchableListItem>::Value: PartialEq + Clone,
 {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(context) = &self.state.deferred_context {
+            context.track(window);
+        }
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
         let show_clean = self.state.cleanable && !self.state.selection.is_empty();
@@ -990,8 +1028,14 @@ where
             .disabled(disabled)
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
-            .on_open_change(move |open, _, cx| {
-                open_state.update(cx, |state, cx| state.set_open(open, cx));
+            .on_open_change(move |open, window, cx| {
+                open_state.update(cx, |state, cx| {
+                    if open {
+                        state.set_open(true, cx);
+                    } else {
+                        state.close(window, cx);
+                    }
+                });
             })
             // This combobox commits its pending selection when the popup
             // closes, so it listens for dismissal rather than Confirm.
@@ -2038,6 +2082,55 @@ mod tests {
                     1,
                     "only Confirm, no Change"
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn closing_the_menu_clears_the_search(cx: &mut TestAppContext) {
+        use crate::list::ListDelegate as _;
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        for confirm in [false, true] {
+            let state = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    ComboboxState::new(
+                        SearchableVec::new(vec!["React", "Vue", "Angular"]),
+                        vec![IndexPath::new(2)],
+                        window,
+                        cx,
+                    )
+                    .searchable(true)
+                })
+            });
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_open(true, cx);
+                    state.set_query("Vue", window, cx);
+                    if confirm {
+                        state.state.list.update(cx, |list, cx| {
+                            list.delegate_mut().confirm(false, window, cx);
+                        });
+                    } else {
+                        state.dismiss(&left_press(point(px(20.), px(200.))), window, cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+
+            let expected = if confirm {
+                (IndexPath::new(1), "Vue")
+            } else {
+                (IndexPath::new(2), "Angular")
+            };
+            state.read_with(cx, |state, cx| {
+                assert!(!state.state.open);
+                assert_eq!(state.query(cx).as_ref(), "");
+                let list = state.state.list.read(cx);
+                assert_eq!(list.delegate().delegate.items_count(0), 3);
+                assert_eq!(list.selected_index(), Some(expected.0));
+                assert_eq!(state.selection(), [expected]);
+                assert_eq!(list.delegate().selection_snapshot, [expected]);
             });
         }
     }

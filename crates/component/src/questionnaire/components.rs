@@ -1849,6 +1849,49 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(state.read(cx).current_item().unwrap().as_ref(), "second");
         });
+
+        cx.update(|window, cx| {
+            gpui_base::LayoutDirection::Rtl.set_global(cx);
+            window.draw(cx).clear(cx);
+        });
+        simulate_key(cx, "right", false, false);
+        assert_eq!(current(cx, &state), "first");
+    }
+
+    #[gpui::test]
+    fn a_rejected_enter_keeps_a_multiple_answer(cx: &mut TestAppContext) {
+        let (cx, state) = visual_harness(
+            cx,
+            vec![
+                QuestionnaireItemDefinition::new("first", "First")
+                    .with_multiple(true)
+                    .with_choices([
+                        QuestionnaireChoiceDefinition::new("alpha", "Alpha"),
+                        QuestionnaireChoiceDefinition::new("beta", "Beta"),
+                    ])
+                    .with_validator(|_| Err("Pick both".into())),
+            ],
+            None,
+        );
+        focus_choice(cx, &state, "first", "alpha");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        press(cx, "space");
+        assert_eq!(
+            choices(cx, &state, "first"),
+            vec![SharedString::from("alpha")]
+        );
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        simulate_key(cx, "enter", false, false);
+        simulate_key(cx, "enter", true, false);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        cx.update(|_, cx| assert!(state.read(cx).error("first").is_some()));
+        assert_eq!(
+            choices(cx, &state, "first"),
+            vec![SharedString::from("alpha")]
+        );
     }
 
     #[gpui::test]

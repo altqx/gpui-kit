@@ -320,7 +320,7 @@ Button::new("search")
 
 原生平台的 `Assets` 只嵌入默认 SVG，`AllAssets` 则嵌入完整目录。`icon_assets!` 嵌入选中的 SVG 字节；`rust-embed` 嵌入 include 规则匹配的文件。源文件路径在构建时解析，打包后的原生应用运行时不需要源项目的 `assets/` 目录。传给 `img()` 的文件系统 `Path` 不同：目标文件必须在应用运行的位置存在。上面的大小测量仅供参考，请测量自己应用的 release 二进制。
 
-在 WebAssembly 上，`Assets::new(endpoint)` 和 `AllAssets::new(endpoint)` 使用同一个按需 HTTP 资源源。对于 `icons/*.svg`，它请求 `endpoint + "/assets/" + path`，缓存成功响应，并在请求期间返回临时加载错误。请托管精确路径，并使用不带尾部斜线的 endpoint。遇到图标空白时检查浏览器的 Network 和 Console 中的状态码、CORS 和 URL；下载完成后加载器本身不会主动要求重绘。此资源源的 `list()` 返回空列表。上面的原生 `rust-embed` 示例是另一种选择，也可以用于在 WASM 中显式嵌入应用文件。部署细节见 [WebAssembly](./webassembly.md)。
+在 WebAssembly 上，`Assets::new(endpoint)` 和 `AllAssets::new(endpoint)` 使用同一个按需 HTTP 资源源。对于 `icons/*.svg`，它请求 `endpoint + "/assets/" + path`，缓存成功响应，并在请求期间返回临时加载错误。请托管精确路径，并使用不带尾部斜线的 endpoint；相对或空的 endpoint 会以页面 URL 为基准解析。遇到图标空白时检查浏览器的 Network 和 Console 中的状态码、CORS 和 URL。调用 `gpui_kit::init(cx)` 后，图标下载完成时所有窗口都会重绘；服务器返回 4xx（408 和 429 除外）的图标在页面重新加载前不会再次请求。此资源源的 `list()` 返回空列表。上面的原生 `rust-embed` 示例是另一种选择，也可以用于在 WASM 中显式嵌入应用文件。部署细节见 [WebAssembly](./webassembly.md)。
 
 ## 参考资源
 

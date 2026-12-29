@@ -126,7 +126,7 @@ impl Timing {
             IterationCount::Infinite => None,
         };
         if self.duration.is_zero() || finite_iterations == Some(0) {
-            return self.after_sample(finite_iterations.unwrap_or(1));
+            return self.end_sample();
         }
 
         let duration_nanos = self.duration.as_nanos();
@@ -149,6 +149,13 @@ impl Timing {
             active: true,
             finished: false,
         }
+    }
+
+    pub(super) fn end_sample(&self) -> TimingSample {
+        self.after_sample(match self.iterations {
+            IterationCount::Finite(count) => count,
+            IterationCount::Infinite => 1,
+        })
     }
 
     fn after_sample(&self, count: u64) -> TimingSample {

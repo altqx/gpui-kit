@@ -531,7 +531,7 @@ where
 
     if cx.reduce_motion() {
         return MotionValue {
-            value: keyframes.sample(1.0),
+            value: keyframes.sample(timing.end_sample().directed_progress),
             status: MotionStatus::Finished,
         };
     }
@@ -1595,6 +1595,38 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn reduced_motion_keyframes_hold_the_end_of_a_reversed_playback(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for (iterations, direction, expected) in [
+            (1, PlaybackDirection::Normal, 10.0),
+            (1, PlaybackDirection::Reverse, 0.0),
+            (2, PlaybackDirection::Alternate, 0.0),
+        ] {
+            let samples = Rc::new(RefCell::new(Vec::new()));
+            cx.open_window(size(px(100.), px(100.)), {
+                let samples = samples.clone();
+                move |_, _| KeyframeView {
+                    track: Keyframes::try_new([Keyframe::new(0.0, 0.0), Keyframe::new(1.0, 10.0)])
+                        .unwrap(),
+                    timing: Timing::new(Duration::from_millis(100))
+                        .iterations(IterationCount::Finite(iterations))
+                        .direction(direction),
+                    samples,
+                }
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                *samples.borrow().last().unwrap(),
+                MotionValue {
+                    value: expected,
+                    status: MotionStatus::Finished
+                },
+                "{direction:?}"
+            );
+        }
+    }
+
     struct PresenceView {
         present: Rc<Cell<bool>>,
         policy: Transition,
@@ -1697,6 +1729,13 @@ mod tests {
 
         assert_eq!(reentering.phase, PresencePhase::Entering);
         assert_eq!(reentering.progress, 0.6);
+
+        cx.executor().advance_clock(Duration::from_millis(20));
+        let exiting_again = fixture.render(cx, false);
+        assert!((exiting_again.progress - 0.8).abs() < 0.00001);
+
+        cx.executor().advance_clock(Duration::from_millis(81));
+        assert_eq!(fixture.render(cx, false).phase, PresencePhase::Absent);
     }
 
     #[gpui::test]

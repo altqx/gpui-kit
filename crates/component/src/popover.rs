@@ -461,7 +461,7 @@ fn arrow_points(
     };
     let half = depth.min((end - start) * 0.5);
     let inset = (radius + half).min((end - start) * 0.5);
-    let center = target.clamp(start + inset, end - inset);
+    let center = target.max(start + inset).min(end - inset);
     match side {
         Placement::Bottom => [
             point(center - half, surface.top()),
@@ -861,6 +861,10 @@ mod tests {
         );
         assert_eq!(clamped[0], point(px(104.), px(100.)));
         assert_eq!(clamped[1], point(px(110.), px(94.)));
+
+        let narrow = Bounds::new(point(px(2.4), px(100.)), size(px(14.6), px(60.)));
+        let centered = arrow_points(narrow, narrow, Placement::Bottom, px(6.), px(4.));
+        assert!((centered[1].x - px(9.7)).abs() < px(0.01));
     }
 
     #[test]

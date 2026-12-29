@@ -88,7 +88,7 @@ impl RowsCache {
         self.items_count
     }
 
-    /// Returns the 1-based position of the Entry at `path` among all items,
+    /// Returns the zero-based position of the Entry at `path` among all items,
     /// counting across sections and skipping section headers and footers.
     pub(crate) fn item_position_of(&self, path: &IndexPath) -> Option<usize> {
         let items_count = *self.sections.get(path.section)?;
@@ -96,7 +96,7 @@ impl RowsCache {
             return None;
         }
 
-        Some(self.sections.iter().take(path.section).sum::<usize>() + path.row + 1)
+        Some(self.sections.iter().take(path.section).sum::<usize>() + path.row)
     }
 
     /// Returns the index of the  Entry with given path in the flattened rows.

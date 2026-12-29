@@ -234,7 +234,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return false;
         }
         self.sync_search_matcher();
-        let matcher = &mut self.search_session.matcher;
+        let matcher = &self.search_session.matcher;
         let Some(range) = matcher
             .matched_ranges()
             .get(matcher.current_match_index())
@@ -246,13 +246,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         let direction = matcher
             .has_next_without_wrap()
             .then_some(MoveDirection::Down);
-        if direction.is_none() {
-            matcher.set_current_match_index(0);
-        }
-        matcher.begin_replacement();
+        let len_before = self.text.len();
         let range_utf16 = self.range_to_utf16(&range);
         self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), replacement, window, cx);
+        let replacement_end = (range.end + self.text.len()).saturating_sub(len_before);
+        self.sync_search_matcher();
+        self.search_session
+            .matcher
+            .select_first_match_from(replacement_end);
         true
     }
 
@@ -344,8 +346,32 @@ impl SearchMatcher {
             self.replacing = false;
             return;
         }
+        let anchor = if self.replacing {
+            None
+        } else {
+            self.current_match_start_in(text)
+        };
         self.text = text.clone();
         self.update_matches();
+        if let Some(anchor) = anchor {
+            self.select_first_match_from(anchor);
+        }
+    }
+
+    fn current_match_start_in(&self, edited: &Rope) -> Option<usize> {
+        let start = self.matched_ranges.get(self.current_match_ix)?.start;
+        let shifted = edited
+            .len()
+            .checked_sub(self.text.len() - start)
+            .filter(|&shifted| self.text.bytes_at(start).eq(edited.bytes_at(shifted)));
+        Some(shifted.unwrap_or(start))
+    }
+
+    fn select_first_match_from(&mut self, offset: usize) {
+        let ix = self
+            .matched_ranges
+            .partition_point(|range| range.start < offset);
+        self.set_current_match_index(if ix == self.len() { 0 } else { ix });
     }
 
     pub fn update_query(&mut self, query: &str, case_insensitive: bool) {
@@ -485,6 +511,52 @@ mod tests {
         matcher.begin_replacement();
         matcher.update(&Rope::from("foo FOO bar"));
         assert_eq!(matcher.current_match_index(), 1);
+    }
+
+    #[test]
+    fn an_ordinary_edit_keeps_the_current_match() {
+        for (edited, expected) in [
+            ("foo xfoo foo", 5..8),
+            ("oo foo foo", 3..6),
+            ("bar bar foo foo foo", 12..15),
+            ("foo foo x foo", 4..7),
+            ("foo oo foo", 7..10),
+        ] {
+            let mut matcher = SearchMatcher::new();
+            matcher.update(&Rope::from("foo foo foo"));
+            matcher.update_query("foo", true);
+            matcher.next();
+
+            matcher.update(&Rope::from(edited));
+
+            let current = matcher.matched_ranges()[matcher.current_match_index()].clone();
+            assert_eq!(current, expected, "{edited}");
+        }
+    }
+
+    #[gpui::test]
+    fn replacing_moves_past_a_replacement_that_still_matches(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        for (value, query, replacement, expected) in [
+            ("foo foo", "foo", "Foo", ["Foo foo", "Foo Foo", "Foo Foo"]),
+            ("Foo foo", "foo", "Foo", ["Foo foo", "Foo Foo", "Foo Foo"]),
+            ("a a", "a", "aa", ["aa a", "aa aa", "aaa aa"]),
+        ] {
+            cx.update(|window, cx| {
+                let state = cx.new(|cx| crate::input::EditorState::new(window, cx));
+                state.update(cx, |state, cx| {
+                    state.set_value(value, window, cx);
+                    state.set_search_query(query, true, cx);
+                    for expected in expected {
+                        assert!(state.replace_current_search_match(replacement, window, cx));
+                        assert_eq!(state.value(), expected);
+                    }
+                });
+            });
+        }
     }
 
     #[test]

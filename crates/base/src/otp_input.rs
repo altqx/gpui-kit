@@ -99,16 +99,22 @@ impl OtpState {
         })
     }
 
-    fn edit_value(value: &str, key: &str, key_char: Option<&str>, length: usize) -> Option<String> {
+    fn edit_value(value: &str, event: &KeyDownEvent, length: usize) -> Option<String> {
         let mut chars: Vec<char> = value.chars().collect();
-        if key == "backspace" {
-            chars.pop();
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if keystroke.key == "backspace" {
+            chars.pop()?;
         } else {
-            let digit = key
-                .chars()
-                .next()
-                .and_then(Self::to_digit_char)
-                .or_else(|| key_char?.chars().next().and_then(Self::to_digit_char));
+            let first_digit = |text: &str| text.chars().next().and_then(Self::to_digit_char);
+            let typed_digit = || first_digit(keystroke.key_char.as_deref()?);
+            let digit = if !(modifiers.control || modifiers.alt || modifiers.platform) {
+                first_digit(&keystroke.key).or_else(typed_digit)
+            } else if event.prefer_character_input {
+                typed_digit()
+            } else {
+                None
+            };
             let digit = digit?;
             if chars.len() >= length {
                 return None;
@@ -119,12 +125,7 @@ impl OtpState {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(value) = Self::edit_value(
-            &self.value,
-            &event.keystroke.key,
-            event.keystroke.key_char.as_deref(),
-            self.length,
-        ) else {
+        let Some(value) = Self::edit_value(&self.value, event, self.length) else {
             return;
         };
         window.prevent_default();
@@ -210,19 +211,34 @@ impl RenderOnce for OtpInput {
 #[cfg(test)]
 mod tests {
     use super::OtpState;
+    use gpui::{KeyDownEvent, Keystroke};
+
+    fn key_down(key: &'static str, prefer_character_input: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input,
+            numpad: false,
+        }
+    }
+
+    fn edit(value: &str, key: &'static str, length: usize) -> Option<String> {
+        OtpState::edit_value(value, &key_down(key, false), length)
+    }
 
     #[test]
     fn keyboard_editing_backspaces_and_stops_at_length() {
-        assert_eq!(
-            OtpState::edit_value("12", "backspace", None, 4).as_deref(),
-            Some("1")
-        );
-        assert_eq!(
-            OtpState::edit_value("12", "３", None, 4).as_deref(),
-            Some("123")
-        );
-        assert_eq!(OtpState::edit_value("1234", "5", None, 4), None);
-        assert_eq!(OtpState::edit_value("12", "left", None, 4), None);
+        assert_eq!(edit("12", "backspace", 4).as_deref(), Some("1"));
+        assert_eq!(edit("12", "３", 4).as_deref(), Some("123"));
+        assert_eq!(edit("1234", "5", 4), None);
+        assert_eq!(edit("12", "left", 4), None);
+        assert_eq!(edit("", "backspace", 4), None);
+        for chord in ["ctrl-1", "alt-1", "cmd-1"] {
+            assert_eq!(edit("12", chord, 4), None, "{chord}");
+        }
+        let alt_gr = |key| OtpState::edit_value("12", &key_down(key, true), 4);
+        assert_eq!(alt_gr("ctrl-alt-į->3").as_deref(), Some("123"));
+        assert_eq!(alt_gr("ctrl-alt-2->²"), None);
     }
 
     #[test]
@@ -232,6 +248,6 @@ mod tests {
         // over-length values, while actual key entry remains digit-only.
         let value: gpui::SharedString = "token-over-length".into();
         assert_eq!(value.as_ref(), "token-over-length");
-        assert_eq!(OtpState::edit_value("token", "x", None, 2), None);
+        assert_eq!(edit("token", "x", 2), None);
     }
 }

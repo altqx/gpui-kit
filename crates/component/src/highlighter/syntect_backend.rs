@@ -113,6 +113,13 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
             .rev()
             .find_map(|scope| *names.entry(*scope).or_insert_with(|| semantic_name(*scope)));
         if let Some(name) = name {
+            let name = match name {
+                STORAGE_TYPE if DECLARATION_WORDS.contains(&text[range.clone()].trim()) => {
+                    "keyword"
+                }
+                STORAGE_TYPE => "type",
+                name => name,
+            };
             match highlights.last_mut() {
                 Some((last, last_name)) if last.end == range.start && *last_name == name => {
                     last.end = range.end;
@@ -143,8 +150,45 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
     highlights
 }
 
-/// The theme's highlight name for a TextMate scope, or `None` to let an
-/// enclosing scope decide.
+/// TextMate grammars give both `let` and `bool` a bare `storage.type.<language>`.
+const STORAGE_TYPE: &str = "storage.type";
+
+const DECLARATION_WORDS: &[&str] = &[
+    "async",
+    "class",
+    "const",
+    "constructor",
+    "def",
+    "enum",
+    "extension",
+    "fn",
+    "fun",
+    "func",
+    "function",
+    "impl",
+    "interface",
+    "let",
+    "message",
+    "mod",
+    "module",
+    "namespace",
+    "protocol",
+    "rpc",
+    "service",
+    "static",
+    "struct",
+    "template",
+    "trait",
+    "type",
+    "typealias",
+    "typedef",
+    "union",
+    "val",
+    "var",
+];
+
+/// The theme's highlight name for a TextMate scope, [`STORAGE_TYPE`] when the
+/// scope alone cannot tell, or `None` to let an enclosing scope decide.
 fn semantic_name(scope: Scope) -> Option<&'static str> {
     let scope = scope.build_string();
     let is = |prefix: &str| {
@@ -187,28 +231,14 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
     } else if is("keyword") || is("storage.modifier") {
         "keyword"
     } else if is("storage.type") {
-        // `fn`, `class` and `let` are declarations, `int` and `bool` are types.
-        if [
-            "class",
-            "enum",
-            "function",
-            "impl",
-            "interface",
-            "module",
-            "namespace",
-            "struct",
-            "trait",
-            "type",
-            "let",
-            "var",
-            "const",
-        ]
-        .iter()
-        .any(|word| scope.contains(word))
+        if scope
+            .split('.')
+            .skip(2)
+            .any(|part| DECLARATION_WORDS.contains(&part))
         {
             "keyword"
         } else {
-            "type"
+            STORAGE_TYPE
         }
     } else if is("entity.name.function")
         || is("support.function")
@@ -362,12 +392,13 @@ impl InputHighlighter for SyntectInputHighlighter {
             // whole, which is quicker than any bookkeeping to avoid it.
             self.parse_task = None;
             let text = text.to_string();
-            *self.highlights.borrow_mut() = parse(self.syntax, &text);
+            let parsed = parse(self.syntax, &text);
             *self.folds.borrow_mut() = if folding {
-                brace_fold_ranges(&text)
+                brace_fold_ranges(&text, &parsed)
             } else {
                 Vec::new()
             };
+            *self.highlights.borrow_mut() = parsed;
             return;
         }
 
@@ -383,12 +414,13 @@ impl InputHighlighter for SyntectInputHighlighter {
                 .background_executor()
                 .spawn(async move {
                     let text = text.to_string();
+                    let parsed = parse(syntax, &text);
                     let folded = if folding {
-                        brace_fold_ranges(&text)
+                        brace_fold_ranges(&text, &parsed)
                     } else {
                         Vec::new()
                     };
-                    (parse(syntax, &text), folded)
+                    (parsed, folded)
                 })
                 .await;
             *highlights.borrow_mut() = parsed;
@@ -412,44 +444,40 @@ impl InputHighlighter for SyntectInputHighlighter {
     }
 }
 
-/// Fold candidates from matching braces outside strings and line comments.
+/// Fold candidates from matching braces outside the strings, constants and
+/// comments in `highlights`.
 ///
 /// Without a syntax tree this is the structure most languages share; a
 /// language that nests by indentation alone gets no candidates.
-fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
+fn brace_fold_ranges(text: &str, highlights: &[(Range<usize>, &'static str)]) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
+    let mut line_number = 0;
+    let mut quoted = highlights
+        .iter()
+        .filter(|(_, name)| {
+            name.starts_with("string") || name.starts_with("comment") || *name == "constant"
+        })
+        .map(|(range, _)| range)
+        .peekable();
 
-    for (line_number, line) in text.lines().enumerate() {
-        let mut chars = line.chars().peekable();
-        let mut quote = None;
-        let mut escaped = false;
-        while let Some(character) = chars.next() {
-            match quote {
-                Some(open) => {
-                    if escaped {
-                        escaped = false;
-                    } else if character == '\\' {
-                        escaped = true;
-                    } else if character == open {
-                        quote = None;
-                    }
-                }
-                None => match character {
-                    '/' if chars.peek() == Some(&'/') => break,
-                    '#' => break,
-                    '"' | '\'' | '`' => quote = Some(character),
-                    '{' => starts.push(line_number),
-                    '}' => {
-                        if let Some(start) = starts.pop()
-                            && line_number.saturating_sub(start) >= 2
-                        {
-                            ranges.push(FoldRange::new(start, line_number));
-                        }
-                    }
-                    _ => {}
-                },
-            }
+    for (offset, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            line_number += 1;
+        }
+        if byte != b'{' && byte != b'}' {
+            continue;
+        }
+        while quoted.next_if(|range| range.end <= offset).is_some() {}
+        if quoted.peek().is_some_and(|range| range.start <= offset) {
+            continue;
+        }
+        if byte == b'{' {
+            starts.push(line_number);
+        } else if let Some(start) = starts.pop()
+            && line_number.saturating_sub(start) >= 2
+        {
+            ranges.push(FoldRange::new(start, line_number));
         }
     }
     ranges.sort_by_key(|range| range.start_line);
@@ -543,6 +571,19 @@ mod tests {
     }
 
     #[test]
+    fn storage_types_split_into_keywords_and_types() {
+        for (language, code, name, word) in [
+            ("c", "int x;\n", "type", "int"),
+            ("rust", "fn f() { let x: bool = y; }\n", "type", "bool"),
+            ("rust", "fn f() { let x: bool = y; }\n", "keyword", "let"),
+            ("javascript", "const x = 1;\n", "keyword", "const"),
+        ] {
+            let found = names(language, code);
+            assert!(found.contains(&(name, word.to_owned())), "{found:?}");
+        }
+    }
+
+    #[test]
     fn style_runs_cover_the_range_without_gaps() {
         struct Named;
         impl HighlightStyleResolver for Named {
@@ -575,7 +616,29 @@ mod tests {
 
     #[test]
     fn braces_outside_strings_and_comments_fold() {
-        let folds = brace_fold_ranges("fn a() {\n  let s = \"{\";\n  // }\n}\n");
-        assert_eq!(folds, vec![FoldRange::new(0, 3)]);
+        for (language, code, expected) in [
+            (
+                "rust",
+                "fn a() {\n  let s = \"{\";\n  // }\n}\n",
+                vec![FoldRange::new(0, 3)],
+            ),
+            (
+                "rust",
+                "mod m {\n  impl<'a> T for X {\n    fn f() {}\n  }\n}\n",
+                vec![FoldRange::new(0, 4), FoldRange::new(1, 3)],
+            ),
+            (
+                "css",
+                "@media print {\n  #header {\n    color: red;\n  }\n}\n",
+                vec![FoldRange::new(0, 4), FoldRange::new(1, 3)],
+            ),
+        ] {
+            let syntax = find_syntax(language).expect("a known language");
+            assert_eq!(
+                brace_fold_ranges(code, &parse(syntax, code)),
+                expected,
+                "{code}"
+            );
+        }
     }
 }

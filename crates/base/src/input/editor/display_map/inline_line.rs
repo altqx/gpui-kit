@@ -2,6 +2,7 @@
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
 use smallvec::{SmallVec, smallvec};
 use std::{ops::Range, rc::Rc};
+use unicode_bidi::{BidiInfo, Level};
 
 use super::cell_index::CellIndex;
 
@@ -31,9 +32,116 @@ impl InlineFragment {
                 } else {
                     self.width
                 },
-                |line| line.x_for_index(ix.saturating_sub(self.range.start)),
+                |line| {
+                    if self.range.is_empty() {
+                        px(0.)
+                    } else {
+                        line.caret_x_for_index(ix.saturating_sub(self.range.start))
+                    }
+                },
             )
     }
+
+    fn right_to_left_line(&self) -> Option<&ShapedLine> {
+        self.text
+            .as_ref()
+            .filter(|line| !self.range.is_empty() && line.has_right_to_left())
+    }
+
+    fn x_spans(&self, range: &Range<usize>) -> SmallVec<[Range<Pixels>; 1]> {
+        if self.range.is_empty() {
+            let at = self.range.start;
+            let is_covered = if self.caret_before {
+                range.contains(&at)
+            } else {
+                range.start < at && at <= range.end
+            };
+            return is_covered
+                .then(|| self.x..self.x + self.width)
+                .into_iter()
+                .collect();
+        }
+        let start = range.start.max(self.range.start);
+        let end = range.end.min(self.range.end);
+        if start >= end {
+            return SmallVec::new();
+        }
+        match &self.text {
+            Some(line) => line
+                .x_spans_for_range(start - self.range.start..end - self.range.start)
+                .into_iter()
+                .map(|span| self.x + span.start..self.x + span.end)
+                .collect(),
+            None => smallvec![self.x_for_index(start)..self.x_for_index(end)],
+        }
+    }
+}
+
+pub(crate) struct CharacterGeometry {
+    clusters: Vec<(usize, Range<Pixels>)>,
+    levels: Vec<Level>,
+}
+
+impl CharacterGeometry {
+    fn push_line(&mut self, line: &ShapedLine, start: usize, x: Pixels) {
+        let mut glyphs: Vec<(usize, Pixels)> = line
+            .runs
+            .iter()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| (glyph.index, glyph.position.x))
+            })
+            .collect();
+        glyphs.sort_by_key(|&(_, left)| left);
+        for (ix, &(index, left)) in glyphs.iter().enumerate() {
+            let right = glyphs
+                .get(ix + 1)
+                .map_or(line.width, |&(_, next_left)| next_left)
+                .max(left);
+            self.clusters.push((start + index, x + left..x + right));
+        }
+        if line.text.len() == line.len && line.has_right_to_left() {
+            let bidi = BidiInfo::new(&line.text, None);
+            for paragraph in &bidi.paragraphs {
+                let range = paragraph.range.clone();
+                let levels = bidi.reordered_levels(paragraph, range.clone());
+                self.levels[start + range.start..start + range.end].copy_from_slice(&levels[range]);
+            }
+        }
+    }
+
+    pub(crate) fn span(&self, range: Range<usize>) -> (Range<Pixels>, Level) {
+        let first = self
+            .clusters
+            .partition_point(|(index, _)| *index < range.start);
+        let end = self
+            .clusters
+            .partition_point(|(index, _)| *index < range.end);
+        let x = self.clusters[first..end]
+            .iter()
+            .map(|(_, x)| x.clone())
+            .reduce(union)
+            .unwrap_or_else(|| {
+                let edge = self.clusters[..first].last().map_or(px(0.), |(index, x)| {
+                    if self.levels[*index].is_rtl() {
+                        x.start
+                    } else {
+                        x.end
+                    }
+                });
+                edge..edge
+            });
+        (x, self.levels[range.start])
+    }
+}
+
+fn union(a: Range<Pixels>, b: Range<Pixels>) -> Range<Pixels> {
+    a.start.min(b.start)..a.end.max(b.end)
+}
+
+fn edges(spans: &[Range<Pixels>]) -> Option<(Pixels, Pixels)> {
+    Some((spans.first()?.start, spans.last()?.end))
 }
 
 pub(crate) struct InputLine {
@@ -157,9 +265,38 @@ impl InputLine {
                         return f.x_for_index(ix);
                     }
                 }
-                self.width
+                fragments
+                    .last()
+                    .filter(|f| f.right_to_left_line().is_some())
+                    .map_or(self.width, |f| f.x_for_index(ix))
             }
         }
+    }
+    pub(crate) fn character_geometry(&self) -> CharacterGeometry {
+        let mut geometry = CharacterGeometry {
+            clusters: Vec::new(),
+            levels: vec![Level::ltr(); self.len],
+        };
+        match &self.content {
+            Content::Text(line) => geometry.push_line(line, 0, px(0.)),
+            Content::Inline(fragments) => {
+                for f in fragments.iter().filter(|f| !f.range.is_empty()) {
+                    match &f.text {
+                        Some(line) => geometry.push_line(line, f.range.start, f.x),
+                        None => geometry.clusters.push((f.range.start, f.x..f.x + f.width)),
+                    }
+                }
+            }
+        }
+        geometry.clusters.sort_by_key(|(index, _)| *index);
+        geometry.clusters.dedup_by(|next, cluster| {
+            let is_same = next.0 == cluster.0;
+            if is_same {
+                cluster.1 = union(cluster.1.clone(), next.1.clone());
+            }
+            is_same
+        });
+        geometry
     }
     pub(crate) fn closest_index_for_x(&self, x: Pixels) -> usize {
         match &self.content {
@@ -182,11 +319,16 @@ impl InputLine {
                             } else {
                                 f.range.end
                             },
-                            |line| f.range.start + line.closest_index_for_x(x - f.x),
+                            |line| f.range.start + line.closest_caret_index_for_x(x - f.x),
                         );
                     }
                 }
-                self.len
+                fragments
+                    .last()
+                    .and_then(|f| Some((f, f.right_to_left_line()?)))
+                    .map_or(self.len, |(f, line)| {
+                        f.range.start + line.closest_caret_index_for_x(x - f.x)
+                    })
             }
         }
     }
@@ -195,33 +337,74 @@ impl InputLine {
     pub(crate) fn x_spans(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 1]> {
         match &self.content {
             Content::Text(line) => line.x_spans_for_range(range),
+            Content::Inline(fragments) if self.has_right_to_left() => {
+                let mut spans = SmallVec::<[Range<Pixels>; 1]>::new();
+                for span in fragments.iter().flat_map(|f| f.x_spans(&range)) {
+                    match spans.last_mut() {
+                        Some(last) if last.end == span.start => last.end = span.end,
+                        _ => spans.push(span),
+                    }
+                }
+                spans
+            }
             Content::Inline(_) => {
                 smallvec![self.x_for_index(range.start)..self.x_for_index(range.end)]
             }
         }
     }
     pub(crate) fn has_right_to_left(&self) -> bool {
-        matches!(&self.content, Content::Text(line) if line.has_right_to_left())
+        match &self.content {
+            Content::Text(line) => line.has_right_to_left(),
+            Content::Inline(fragments) => {
+                fragments.iter().any(|f| f.right_to_left_line().is_some())
+            }
+        }
+    }
+    pub(crate) fn indent_width(&self, end: usize) -> Pixels {
+        let end = end.min(self.text.len());
+        if self.has_right_to_left() {
+            let (left, right) = self.x_range_for_chars(0..end);
+            return right - left;
+        }
+        let last_char = self.text[..end]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(ix, _)| ix);
+        self.x_range_for_chars(last_char..end).1
     }
     /// The left and right edges of the characters in `range`, which lie in one fragment.
     /// Unlike [`Self::x_for_index`], an inlay at either end is outside them.
     pub(crate) fn x_range_for_chars(&self, range: Range<usize>) -> (Pixels, Pixels) {
         match &self.content {
-            Content::Text(line) => (line.x_for_index(range.start), line.x_for_index(range.end)),
+            Content::Text(line) => {
+                let spans = line.x_spans_for_range(range.clone());
+                edges(&spans).unwrap_or_else(|| {
+                    let x = line.caret_x_for_index(range.start);
+                    (x, x)
+                })
+            }
             Content::Inline(fragments) => fragments
                 .iter()
                 .find(|f| f.range.start <= range.start && range.start < f.range.end)
                 .map_or((self.width, self.width), |f| {
-                    (f.x_for_index(range.start), f.x_for_index(range.end))
+                    edges(&f.x_spans(&range)).unwrap_or_else(|| {
+                        let x = f.x_for_index(range.start);
+                        (x, x)
+                    })
                 }),
         }
     }
     pub(crate) fn index_for_x(&self, x: Pixels) -> Option<usize> {
+        if x < px(0.) || x > self.width {
+            return None;
+        }
         match &self.content {
             Content::Text(line) => line.index_for_x(x),
-            Content::Inline(_) => {
-                (x >= px(0.) && x <= self.width).then(|| self.closest_index_for_x(x))
-            }
+            Content::Inline(fragments) => fragments
+                .iter()
+                .filter(|f| !f.range.is_empty() && x >= f.x)
+                .find_map(|f| Some(f.range.start + f.text.as_ref()?.index_for_x(x - f.x)?))
+                .or_else(|| Some(self.closest_index_for_x(x))),
         }
     }
     #[allow(clippy::too_many_arguments)]
