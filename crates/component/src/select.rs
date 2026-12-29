@@ -336,6 +336,7 @@ where
             _ => vec![],
         };
         self.state.sync_snapshot(cx);
+        cx.notify();
     }
 
     /// Set selected value for the select.
@@ -371,10 +372,11 @@ where
     {
         let mut selection = self.state.selection.clone();
         self.state.list.update(cx, |list, cx| {
-            let cursor = list
+            let query = list.query_input.read(cx).value().trim().to_string();
+            let cursor_value = list
                 .selected_index()
                 .and_then(|ix| list.delegate().delegate.item(ix))
-                .and_then(|item| items.position(item.value()));
+                .map(|item| item.value().clone());
             // A value the new items no longer have is dropped, as
             // `set_selected_value` does, rather than kept at an index that
             // now points at another item.
@@ -390,7 +392,15 @@ where
                 true
             });
             list.delegate_mut().delegate = items;
-            list.set_selected_index(cursor, window, cx);
+            if !query.is_empty() {
+                list.start_search(query.clone(), window, cx);
+            }
+            let cursor = cursor_value
+                .as_ref()
+                .and_then(|value| list.delegate().delegate.position(value));
+            if query.is_empty() || cursor.is_some() {
+                list.set_selected_index(cursor, window, cx);
+            }
             list.delegate_mut()
                 .update_selection_snapshot(selection.clone());
             cx.notify();
@@ -503,28 +513,16 @@ where
                 .unwrap_or_else(|| t!("Select.placeholder").into()),
         );
 
-        let Some(selected_index) = self.selected_index(cx) else {
+        let Some((_, item)) = self.state.selection.first() else {
             return default_title;
         };
 
-        let Some(title) = self
-            .state
-            .list
-            .read(cx)
-            .delegate()
-            .delegate
-            .item(selected_index)
-            .map(|item| {
-                if let Some(el) = item.display_title() {
-                    el
-                } else if let Some(prefix) = self.title_prefix.as_ref() {
-                    format!("{}{}", prefix, item.title()).into_any_element()
-                } else {
-                    item.title().into_any_element()
-                }
-            })
-        else {
-            return default_title;
+        let title = if let Some(el) = item.display_title() {
+            el
+        } else if let Some(prefix) = self.title_prefix.as_ref() {
+            format!("{}{}", prefix, item.title()).into_any_element()
+        } else {
+            item.title().into_any_element()
         };
 
         div()
@@ -557,9 +555,12 @@ where
     <D::Item as SearchableListItem>::Value: PartialEq + Clone,
 {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(context) = &self.state.deferred_context {
+            context.track(window);
+        }
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
-        let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
+        let show_clean = self.state.cleanable && !self.state.selection.is_empty();
         let bounds = self.state.bounds;
         let menu_side = self.state.menu_side.clone();
         let allow_open = !(self.state.open || self.state.disabled);
@@ -1419,7 +1420,7 @@ mod tests {
             assert_eq!(
                 state.read(cx).selected_index(cx),
                 Some(IndexPath::new(1)),
-                "initial cursor should be seeded on ListState so display_title can read it",
+                "initial cursor should be seeded on ListState",
             );
             assert_eq!(state.read(cx).selected_value(), Some(&"Go"));
         });
@@ -1571,6 +1572,33 @@ mod tests {
             assert_eq!(state.read(cx).selected_value(), None);
             assert!(state.read(cx).state.selection.is_empty());
             assert!(list.read(cx).delegate().selection_snapshot.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn replacing_items_keeps_the_active_search(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let items = SearchableVec::new(vec!["Go"]);
+            let state = cx.new(|cx| {
+                SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
+            });
+            let list = state.read(cx).state.list.clone();
+            list.update(cx, |list, cx| list.set_query("ru", window, cx));
+
+            state.update(cx, |state, cx| {
+                let loaded = SearchableVec::new(vec!["C++", "Rust", "Go", "Ruby"]);
+                state.set_items(loaded, window, cx)
+            });
+            assert_eq!(list.read(cx).query_input.read(cx).value(), "ru");
+            assert_eq!(list.read(cx).delegate().delegate.items_count(0), 2);
+            assert_eq!(state.read(cx).selected_value(), Some(&"Go"));
+
+            state.update(cx, |state, cx| {
+                state.clear_query_and_restore_cursor(window, cx)
+            });
+            assert_eq!(state.read(cx).selected_index(cx), Some(IndexPath::new(2)));
         });
     }
 

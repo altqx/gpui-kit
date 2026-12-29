@@ -141,7 +141,9 @@ impl Element for RadioGroupScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        sync_tab_stop(&self.registry, window);
+        if sync_tab_stop(&self.registry, window) {
+            window.request_animation_frame();
+        }
         self.inner.prepaint(window, cx);
     }
 
@@ -161,7 +163,7 @@ impl Element for RadioGroupScope {
 
 /// Make exactly one enabled radio the group's tab stop: the focused radio
 /// while the group has focus, otherwise the checked radio, otherwise the first.
-fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
+fn sync_tab_stop(registry: &RadioRegistryRef, window: &Window) -> bool {
     let mut registry = registry.borrow_mut();
     let enabled = |entry: &&RadioEntry| !entry.disabled;
     let stop = registry
@@ -173,11 +175,9 @@ fn sync_tab_stop(registry: &RadioRegistryRef, window: &mut Window) {
         .or_else(|| registry.entries.iter().find(|entry| !entry.disabled))
         .map(|entry| entry.focus_handle.clone());
 
-    if registry.stop != stop {
-        registry.stop = stop;
-        // Radios pick up the new stop when they next render.
-        window.refresh();
-    }
+    let changed = registry.stop != stop;
+    registry.stop = stop;
+    changed
 }
 
 enum Step {
@@ -242,7 +242,9 @@ fn handle_key_down(
     cx.stop_propagation();
     window.prevent_default();
     window.focus(&target, cx);
-    sync_tab_stop(registry, window);
+    if sync_tab_stop(registry, window) {
+        window.refresh();
+    }
     // Selection follows focus in a radio group. The handler runs after the
     // registry borrow ends, because it usually rerenders the group.
     if let Some(on_change) = on_change {
@@ -408,9 +410,7 @@ mod tests {
             }
         });
         let after = view.read_with(cx, |this, _| this.after.clone());
-        // The second frame applies the tab stop chosen by the first.
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.update(|window, cx| window.focus_next(cx));
         Fixture {
             cx,

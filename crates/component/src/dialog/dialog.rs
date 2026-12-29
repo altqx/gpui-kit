@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    InteractiveElement, IntoElement, Length, ParentElement, Pixels, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
     prelude::FluentBuilder, px,
 };
@@ -732,15 +732,23 @@ impl RenderOnce for Dialog {
         // as it already did on the exit.
         let paint_overlay = self.props.overlay_visible;
         let travel = motion.distance_short.to_pixels(window.rem_size());
+        let base_size = window.text_style().font_size;
+        let rem_size = window.rem_size();
+        let limit = |length: Option<Length>, viewport: Pixels| match length {
+            Some(Length::Definite(length)) => length.to_pixels(viewport.into(), rem_size),
+            _ => Pixels::MAX,
+        };
+
         let width = self
             .props
             .width
-            .min((view_size.width - margin * 2.).max(px(0.)));
+            .min((view_size.width - margin * 2.).max(px(0.)))
+            .min(limit(self.style.max_size.width, view_size.width))
+            .min(self.props.max_width.unwrap_or(Pixels::MAX));
         let x = (view_size.width - width) / 2.;
-        let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
-
-        let base_size = window.text_style().font_size;
-        let rem_size = window.rem_size();
+        let max_height = (view_size.height - margin * 2. - layer_offset)
+            .max(px(0.))
+            .min(limit(self.style.max_size.height, view_size.height));
 
         let mut paddings = Edges::all(px(16.));
         if let Some(pl) = self.style.padding.left {
@@ -845,7 +853,6 @@ impl RenderOnce for Dialog {
                                         .px_0()
                                         .occlude()
                                         .w(width)
-                                        .when_some(self.props.max_width, |this, w| this.max_w(w))
                                         .max_h(max_height)
                                         .child(
                                             // Both this and the body clip their content. The
@@ -1196,6 +1203,22 @@ pub(crate) mod tests {
             footer.bottom() <= bounds.bottom(),
             "the footer was clipped below the dialog: footer {footer:?}, dialog {bounds:?}"
         );
+    }
+
+    #[gpui::test]
+    fn caller_size_limits_center_and_bound_the_dialog(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(1000.), px(800.)));
+        open(cx, |dialog, _, _| {
+            dialog
+                .max_w(px(300.))
+                .max_h(px(300.))
+                .title("Limited")
+                .child(div().h(px(1000.)))
+        });
+
+        let bounds = surface(cx, 0);
+        assert_eq!(bounds.size, size(px(300.), px(300.)));
+        assert_eq!(bounds.origin.x, px(350.));
     }
 
     /// `Dialog::button_props` overrides only the fields it sets.

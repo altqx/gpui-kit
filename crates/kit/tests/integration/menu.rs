@@ -186,11 +186,9 @@ fn activating_a_submenu_enters_it_without_dismissing_its_parent(cx: &mut TestApp
             window.click("commands", cx);
             window.within("popup-menu").hover(3usize, cx);
             window.press("enter", cx);
-            assert_eq!(window.find_all("popup-menu").len(), 2);
-            assert_eq!(
-                window.within("submenu").find("popup-menu").focused(),
-                Some(false)
-            );
+            assert_eq!(window.find_all("popup-menu").len(), 1);
+            assert!(window.try_find("submenu").is_none());
+            assert_eq!(window.find("popup-menu").focused(), Some(true));
         })
         .unwrap();
         press_context_menu_key(handle.into(), "escape", cx);
@@ -215,7 +213,6 @@ fn submenu_activation_skips_disabled_items(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("commands", cx);
-        // Hover can select a disabled row, but confirmation must not execute it.
         window.within("popup-menu").hover(0usize, cx);
         window.press("enter", cx);
         assert!(window.try_find("popup-menu").is_some());

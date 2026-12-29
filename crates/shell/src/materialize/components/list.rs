@@ -426,13 +426,15 @@ fn visible_range(state: &ListState, padding: Edges<Pixels>) -> Range<usize> {
     if viewport.size.height <= padding.top + padding.bottom {
         return start..start;
     }
-    let bottom = viewport.bottom();
+    let Some(first) = state.bounds_for_item(start) else {
+        return start..start;
+    };
+    let first_top = padding.top - state.logical_scroll_top().offset_in_item;
     let mut end = start;
     while end < count
         && state
             .bounds_for_item(end)
-            // GPUI's item bounds omit the padding added during prepaint.
-            .is_some_and(|bounds| bounds.top() + padding.top < bottom)
+            .is_some_and(|bounds| first_top + bounds.top() - first.top() < viewport.size.height)
     {
         end += 1;
     }

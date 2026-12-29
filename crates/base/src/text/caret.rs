@@ -4,15 +4,19 @@
 
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, Point, WrappedLineLayout, point, px};
+use gpui::{Bounds, Pixels, Point, TextAlign, WrappedLineLayout, point, px};
 
-use super::editor_host::{Caret, CaretAffinity};
+use super::{
+    editor_host::{Caret, CaretAffinity},
+    inline::line_row_extent,
+};
 
 /// The shaped lines of one text element as a frame painted them.
 pub(super) trait PaintedLines {
     /// Where the text was laid out, in window coordinates.
     fn bounds(&self) -> Bounds<Pixels>;
     fn line_height(&self) -> Pixels;
+    fn align(&self) -> TextAlign;
     /// The length of the text in bytes, the newlines between lines included.
     fn text_len(&self) -> usize;
     /// One layout per hard line, each wrapped into rows.
@@ -30,10 +34,10 @@ pub(super) fn whole_index_at(layout: &impl PaintedLines, at: Point<Pixels>) -> u
         let height = line.size(line_height).height.max(line_height);
         let is_last = ix + 1 == lines.len();
         if at.y < top + height || is_last {
-            let local = point(
-                (at.x - bounds.left()).max(px(0.)),
-                (at.y - top).clamp(px(0.), (height - px(1.)).max(px(0.))),
-            );
+            let y = (at.y - top).clamp(px(0.), (height - px(1.)).max(px(0.)));
+            let row = (y / line_height) as usize;
+            let (row_left, _) = line_row_extent(line, row, layout.align(), bounds.size.width);
+            let local = point((at.x - bounds.left() - row_left).max(px(0.)), y);
             let index = match line.closest_index_for_position(local, line_height) {
                 Ok(ix) | Err(ix) => ix,
             };
@@ -57,6 +61,9 @@ fn nearer_side_of_last_glyph(
     line_height: Pixels,
     index: usize,
 ) -> usize {
+    if line.bidi_rows().is_some() {
+        return index;
+    }
     let layout = &line.unwrapped_layout;
     let Some(last) = layout.runs.iter().flat_map(|run| &run.glyphs).last() else {
         return index;
@@ -82,10 +89,14 @@ fn nearer_side_of_last_glyph(
 }
 
 /// The byte offsets where each soft-wrapped row after the first starts.
-fn wrap_starts(line: &WrappedLineLayout) -> impl Iterator<Item = usize> + '_ {
+fn wrap_starts(line: &WrappedLineLayout) -> Vec<usize> {
+    if let Some(rows) = line.bidi_rows() {
+        return rows.iter().skip(1).map(|row| row.range.start).collect();
+    }
     line.wrap_boundaries
         .iter()
         .map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
+        .collect()
 }
 
 /// [`whole_index_at`] plus the affinity of the visual row that was hit.
@@ -102,7 +113,7 @@ pub(super) fn whole_caret_at(layout: &impl PaintedLines, at: Point<Pixels>) -> C
             let row = ((at.y - top).max(px(0.)) / line_height) as usize;
             // The hit row ends where the next row starts: an index there is
             // the end of the hit row.
-            let row_end = wrap_starts(line).nth(row).map(|i| start + i);
+            let row_end = wrap_starts(line).get(row).map(|i| start + i);
             return if row_end == Some(index) {
                 Caret::upstream(index)
             } else {
@@ -122,7 +133,8 @@ pub(super) fn whole_position_for_caret(
 ) -> Option<Point<Pixels>> {
     let index = caret.index.min(layout.text_len());
     let line_height = layout.line_height();
-    let mut origin = layout.bounds().origin;
+    let bounds = layout.bounds();
+    let mut origin = bounds.origin;
     let mut start = 0;
     for line in layout.lines() {
         if index <= start + line.len() {
@@ -132,7 +144,7 @@ pub(super) fn whole_position_for_caret(
             // before `local`; upstream steps back off a row that starts there.
             let mut row = 0;
             let mut row_start = 0;
-            for (ix, wrap) in wrap_starts(line).enumerate() {
+            for (ix, wrap) in wrap_starts(line).into_iter().enumerate() {
                 if wrap < local || (wrap == local && caret.affinity == CaretAffinity::Downstream) {
                     row = ix + 1;
                     row_start = wrap;
@@ -140,8 +152,12 @@ pub(super) fn whole_position_for_caret(
                     break;
                 }
             }
-            let x = unwrapped.x_for_index(local) - unwrapped.x_for_index(row_start);
-            return Some(origin + point(x, line_height * row as f32));
+            let x = match line.bidi_rows().and_then(|rows| rows.get(row)) {
+                Some(row) => row.x_for_index(local),
+                None => unwrapped.x_for_index(local) - unwrapped.x_for_index(row_start),
+            };
+            let (row_left, _) = line_row_extent(line, row, layout.align(), bounds.size.width);
+            return Some(origin + point(row_left + x, line_height * row as f32));
         }
         start += line.len() + 1;
         origin.y += line.size(line_height).height;

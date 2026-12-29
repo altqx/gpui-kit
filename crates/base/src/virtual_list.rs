@@ -634,10 +634,20 @@ impl Element for VirtualList {
             .base
             .interactivity()
             .compute_style(global_id, None, window, cx);
-        let border_widths = style.border_widths.to_pixels(window.rem_size());
+        let border_widths = style
+            .border_widths
+            .to_pixels(window.rem_size())
+            .map(|edge| {
+                if edge.is_zero() {
+                    *edge
+                } else {
+                    window.pixel_snap(*edge).max(px(1.) / window.scale_factor())
+                }
+            });
         let paddings = style
             .padding
-            .to_pixels(bounds.size.into(), window.rem_size());
+            .to_pixels(bounds.size.into(), window.rem_size())
+            .map(|edge| window.pixel_snap(*edge));
 
         let item_sizes = &layout.size_layout.sizes;
         let item_origins = &layout.size_layout.origins;
@@ -680,6 +690,7 @@ impl Element for VirtualList {
                 scroll_to_item,
             );
         }
+        drop(scroll_state);
 
         scroll_offset = scroll_offset
             .max(&point(
@@ -691,11 +702,16 @@ impl Element for VirtualList {
             self.scroll_handle.set_offset(scroll_offset);
         }
 
+        let bordered_content_size = layout.size_layout.content_size
+            + size(
+                border_widths.left + border_widths.right,
+                border_widths.top + border_widths.bottom,
+            );
         self.base.interactivity().prepaint(
             global_id,
             inspector_id,
             bounds,
-            layout.size_layout.content_size,
+            bordered_content_size,
             window,
             cx,
             |_style, _, hitbox, window, cx| {
@@ -719,16 +735,16 @@ impl Element for VirtualList {
                     }
 
                     // The viewport in content space: the scroll offset is
-                    // negative, and the leading padding is admitted at the
-                    // start so an item under it is still drawn.
+                    // negative, and the padding is admitted at both ends so
+                    // an item under it is still drawn.
                     let viewport = match self.axis {
                         Axis::Horizontal => {
                             -(scroll_offset.x + paddings.left)
-                                ..-scroll_offset.x + content_bounds.size.width
+                                ..-scroll_offset.x + content_bounds.size.width + paddings.right
                         }
                         Axis::Vertical => {
                             -(scroll_offset.y + paddings.top)
-                                ..-scroll_offset.y + content_bounds.size.height
+                                ..-scroll_offset.y + content_bounds.size.height + paddings.bottom
                         }
                     };
                     let visible_range = visible_range(item_origins, item_sizes, viewport);
@@ -749,14 +765,15 @@ impl Element for VirtualList {
                                 }
                             };
 
+                            let item_size = window.pixel_snap(self.item_sizes[ix].along(self.axis));
                             let available_space = match self.axis {
                                 Axis::Horizontal => size(
-                                    AvailableSpace::Definite(item_sizes[ix]),
+                                    AvailableSpace::Definite(item_size),
                                     AvailableSpace::Definite(content_bounds.size.height),
                                 ),
                                 Axis::Vertical => size(
                                     AvailableSpace::Definite(content_bounds.size.width),
-                                    AvailableSpace::Definite(item_sizes[ix]),
+                                    AvailableSpace::Definite(item_size),
                                 ),
                             };
 
@@ -1007,6 +1024,94 @@ mod tests {
             range.contains(&29),
             "appended last item visible, got {range:?}"
         );
+    }
+
+    #[gpui::test]
+    fn an_item_renderer_can_scroll_its_own_list(cx: &mut TestAppContext) {
+        struct TailHarness {
+            scroll_handle: VirtualListScrollHandle,
+        }
+
+        impl Render for TailHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_virtual_list(
+                    cx.entity(),
+                    "virtual-list-tail",
+                    Rc::new(vec![size(px(10.), px(20.)); 20]),
+                    |this, visible_range, _, _| {
+                        this.scroll_handle.scroll_to_bottom();
+                        visible_range
+                            .map(|_| div().w(px(10.)).h(px(20.)))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .track_scroll(&self.scroll_handle)
+                .w(px(60.))
+                .h(px(60.))
+            }
+        }
+
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| TailHarness { scroll_handle }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(scroll_handle.offset().y, px(-340.));
+    }
+
+    #[gpui::test]
+    fn borders_padding_and_gaps_frame_the_items(cx: &mut TestAppContext) {
+        struct FramedHarness {
+            scroll_handle: VirtualListScrollHandle,
+        }
+
+        impl Render for FramedHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_virtual_list(
+                    cx.entity(),
+                    "virtual-list-framed",
+                    Rc::new(vec![size(px(20.), px(20.)); 20]),
+                    |_, visible_range, _, _| {
+                        visible_range
+                            .map(|ix| {
+                                div()
+                                    .size_full()
+                                    .debug_selector(move || format!("framed-item-{ix}"))
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .track_scroll(&self.scroll_handle)
+                .w(px(100.))
+                .h(px(100.))
+                .border_2()
+                .pb(px(60.))
+                .gap(px(8.))
+            }
+        }
+
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| FramedHarness { scroll_handle }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx.debug_bounds("framed-item-0").unwrap();
+        let second = cx.debug_bounds("framed-item-1").unwrap();
+        assert_eq!(first.size.height, px(20.));
+        assert_eq!(second.top() - first.bottom(), px(8.));
+        assert!(
+            cx.debug_bounds("framed-item-3").is_some(),
+            "the item under the bottom padding is drawn"
+        );
+
+        scroll_handle.scroll_to_bottom();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let last = cx.debug_bounds("framed-item-19").unwrap();
+            assert_eq!(last.bottom(), scroll_handle.bounds().bottom() - px(62.));
+        }
     }
 
     #[gpui::test]

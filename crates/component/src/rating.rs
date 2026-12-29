@@ -59,18 +59,12 @@ impl Rating {
     /// Set initial value (0..=max).
     pub fn value(mut self, value: usize) -> Self {
         self.value = value;
-        if self.value > self.max {
-            self.value = self.max;
-        }
         self
     }
 
     /// Set maximum number of stars.
     pub fn max(mut self, max: usize) -> Self {
         self.max = max;
-        if self.value > self.max {
-            self.value = self.max;
-        }
         self
     }
 
@@ -118,7 +112,7 @@ impl RenderOnce for Rating {
         let size = self.size;
         let disabled = self.disabled;
         let max = self.max;
-        let default_value = self.value;
+        let default_value = self.value.min(max);
         let active_color = self.color.unwrap_or(cx.theme().yellow);
         let on_click = self.on_click.clone();
 
@@ -135,7 +129,7 @@ impl RenderOnce for Rating {
                 state.value = default_value;
             });
         }
-        let value = state.read(cx).value;
+        let value = state.read(cx).value.min(max);
         let ring = cx.theme().ring;
         let radius = cx.theme().radius;
 
@@ -197,11 +191,7 @@ impl RenderOnce for Rating {
                                         let state = state.clone();
                                         let on_click = on_click.clone();
                                         move |_: &ClickEvent, window, cx| {
-                                            let new = if value >= ix {
-                                                ix.saturating_sub(1)
-                                            } else {
-                                                ix
-                                            };
+                                            let new = if value == ix { ix - 1 } else { ix };
 
                                             state.update(cx, |state, cx| {
                                                 state.value = new;
@@ -237,6 +227,8 @@ mod tests {
 
     struct Harness {
         picks: Rc<RefCell<Vec<usize>>>,
+        value: usize,
+        max: usize,
         disabled: bool,
     }
 
@@ -245,8 +237,8 @@ mod tests {
             let picks = self.picks.clone();
             div().tab_group().size_full().child(
                 Rating::new("rating")
-                    .max(3)
-                    .value(0)
+                    .value(self.value)
+                    .max(self.max)
                     .disabled(self.disabled)
                     .on_click(move |value, _, _| picks.borrow_mut().push(*value)),
             )
@@ -257,11 +249,25 @@ mod tests {
         cx: &mut TestAppContext,
         disabled: bool,
     ) -> (&mut VisualTestContext, Rc<RefCell<Vec<usize>>>) {
+        open_rated(cx, 0, 3, disabled)
+    }
+
+    fn open_rated(
+        cx: &mut TestAppContext,
+        value: usize,
+        max: usize,
+        disabled: bool,
+    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<usize>>>) {
         cx.update(crate::init);
         let picks = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let picks = picks.clone();
-            move |_, _| Harness { picks, disabled }
+            move |_, _| Harness {
+                picks,
+                value,
+                max,
+                disabled,
+            }
         });
         cx.simulate_resize(size(px(400.), px(200.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -336,6 +342,28 @@ mod tests {
         });
         press(cx, "space");
         assert_eq!(&*picks.borrow(), &[1, 2], "Space selects the focused star");
+    }
+
+    #[gpui::test]
+    fn a_filled_star_is_selected_and_the_last_filled_star_steps_down(cx: &mut TestAppContext) {
+        let (cx, picks) = open_rated(cx, 7, 10, false);
+        cx.update(|window, cx| {
+            for _ in 0..7 {
+                window.focus_next(cx);
+            }
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "enter");
+        cx.update(|window, cx| {
+            for _ in 0..5 {
+                window.focus_prev(cx);
+            }
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "enter");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        press(cx, "enter");
+        assert_eq!(&*picks.borrow(), &[6, 2, 1]);
     }
 
     /// A disabled rating is inert: no star is a focus stop or an activation

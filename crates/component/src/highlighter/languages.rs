@@ -545,7 +545,12 @@ impl Language {
                 "",
             ),
             #[cfg(feature = "tree-sitter-graphql")]
-            Self::GraphQL => (tree_sitter_graphql::LANGUAGE, "", "", ""),
+            Self::GraphQL => (
+                tree_sitter_graphql::LANGUAGE,
+                include_str!("languages/graphql/highlights.scm"),
+                "",
+                "",
+            ),
             #[cfg(feature = "tree-sitter-proto")]
             Self::Proto => (
                 tree_sitter_proto::LANGUAGE,
@@ -599,7 +604,7 @@ impl Language {
             Self::Erb => (
                 tree_sitter_embedded_template::LANGUAGE,
                 tree_sitter_embedded_template::HIGHLIGHTS_QUERY,
-                tree_sitter_embedded_template::INJECTIONS_EJS_QUERY,
+                tree_sitter_embedded_template::INJECTIONS_ERB_QUERY,
                 "",
             ),
             #[cfg(feature = "tree-sitter-ejs")]
@@ -728,8 +733,6 @@ mod tests {
         );
     }
 
-    /// Swift, C#, Protocol Buffers and CMake used to be registered with
-    /// empty highlights, so their files parsed but were never coloured.
     #[test]
     fn test_highlights_compile_for_grammars_that_had_none() {
         let languages = [
@@ -737,6 +740,8 @@ mod tests {
             Language::Swift,
             #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
             Language::CSharp,
+            #[cfg(feature = "tree-sitter-graphql")]
+            Language::GraphQL,
             #[cfg(feature = "tree-sitter-proto")]
             Language::Proto,
             #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]

@@ -3,6 +3,7 @@ use crate::input::EditorMode;
 use std::ops::Range;
 
 use lsp_types::{CompletionItem, Hover};
+use sum_tree::Bias;
 
 #[derive(Clone, Debug, Default)]
 pub struct CompletionMenuState {
@@ -187,7 +188,8 @@ impl InputBaseState<EditorMode> {
             }
         } else if let Some(insert_text) = item.insert_text.as_ref() {
             new_text.clone_from(insert_text);
-            range = range.end..range.end;
+            let end = self.text.clip_offset(range.end, Bias::Left);
+            range = range.start.max(self.word_prefix_start(end)).min(end)..end;
         }
         self.completion_inserting = true;
         let range = self.range_to_utf16(&range);

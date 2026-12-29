@@ -408,6 +408,47 @@ fn footer_follows_group_search_visibility(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_number_field_left_blank_shows_its_setting_again(cx: &mut TestAppContext) {
+    use crate::{WindowExt as _, setting::NumberFieldOptions};
+
+    use std::{cell::Cell, rc::Rc};
+
+    let setting = Rc::new(Cell::new(14.));
+    let field = SettingField::number_input(
+        NumberFieldOptions::default(),
+        {
+            let setting = setting.clone();
+            move |_| setting.get()
+        },
+        {
+            let setting = setting.clone();
+            move |value, _| setting.set(value)
+        },
+    );
+    let pages = vec![
+        SettingPage::new("General")
+            .group(SettingGroup::new().item(SettingItem::new("Font size", field))),
+    ];
+    let (_, _, cx) = open_state_host(pages, None, cx);
+
+    let input = (0..20)
+        .find_map(|_| {
+            cx.update(|window, cx| window.focus_next(cx));
+            draw(cx);
+            cx.update(|window, cx| window.focused_input(cx).filter(|i| i.value(cx) == "14"))
+        })
+        .expect("the number field is a focus stop");
+    cx.simulate_keystrokes("end backspace backspace");
+    draw(cx);
+    assert_eq!(cx.update(|_, cx| input.value(cx)), "");
+
+    cx.update(|window, cx| window.blur(cx));
+    draw(cx);
+    assert_eq!(setting.get(), 1.);
+    assert_eq!(cx.update(|_, cx| input.value(cx)), "1");
+}
+
+#[gpui::test]
 fn resetting_search_results_leaves_hidden_settings_unchanged(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};
 

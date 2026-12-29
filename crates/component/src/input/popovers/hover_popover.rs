@@ -1,9 +1,9 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, Entity,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, Empty, Entity,
     InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Point, Render, Style, StyleRefinement, Styled, Window, deferred, div, point, px,
+    Point, Render, Style, StyleRefinement, Styled, WeakEntity, Window, deferred, div, point, px,
 };
 
 use gpui_base::TestSupportExt as _;
@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub struct HoverPopover {
-    editor: Entity<EditorState>,
+    editor: WeakEntity<EditorState>,
     /// The symbol range byte of the hover trigger.
     pub(crate) symbol_range: Range<usize>,
     pub(crate) hover: Rc<lsp_types::Hover>,
@@ -32,7 +32,7 @@ impl HoverPopover {
         let hover = Rc::new(hover.clone());
 
         cx.new(|_| Self {
-            editor,
+            editor: editor.downgrade(),
             symbol_range,
             hover,
         })
@@ -41,6 +41,9 @@ impl HoverPopover {
 
 impl Render for HoverPopover {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let Some(editor) = self.editor.upgrade() else {
+            return Empty.into_any_element();
+        };
         let contents = match self.hover.contents.clone() {
             lsp_types::HoverContents::Scalar(scalar) => match scalar {
                 lsp_types::MarkedString::String(s) => s,
@@ -59,7 +62,7 @@ impl Render for HoverPopover {
 
         Popover::new(
             "hover-popover",
-            self.editor.clone(),
+            editor,
             self.symbol_range.clone(),
             move |window, cx| render_markdown("message", contents.clone(), window, cx),
         )

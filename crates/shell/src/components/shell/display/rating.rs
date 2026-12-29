@@ -49,11 +49,8 @@ fn rating_settings(operations: &[&RatingOp]) -> (usize, usize) {
     let (mut value, mut max) = (0, 5);
     for operation in operations {
         match operation {
-            RatingOp::Value(next) => value = (*next).min(max),
-            RatingOp::Max(next) => {
-                max = *next;
-                value = value.min(max);
-            }
+            RatingOp::Value(next) => value = *next,
+            RatingOp::Max(next) => max = *next,
             RatingOp::Color(_) | RatingOp::Size(_) | RatingOp::OnChange(_) => {}
         }
     }
@@ -217,6 +214,10 @@ mod tests {
         assert_eq!(
             rating_settings(&[&RatingOp::Value(4), &RatingOp::Max(3), &RatingOp::Value(2),]),
             (2, 3)
+        );
+        assert_eq!(
+            rating_settings(&[&RatingOp::Value(7), &RatingOp::Max(10)]),
+            (7, 10)
         );
     }
 

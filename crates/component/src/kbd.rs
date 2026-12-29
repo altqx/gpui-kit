@@ -12,7 +12,7 @@ use crate::{ActiveTheme, StyledExt};
 #[derive(IntoElement, Clone, Debug)]
 pub struct Kbd {
     style: StyleRefinement,
-    stroke: Keystroke,
+    strokes: Vec<Keystroke>,
     label: Option<SharedString>,
     appearance: bool,
     outline: bool,
@@ -29,7 +29,7 @@ impl Kbd {
     pub fn new(stroke: Keystroke) -> Self {
         Self {
             style: StyleRefinement::default(),
-            stroke,
+            strokes: vec![stroke],
             label: None,
             appearance: true,
             outline: false,
@@ -41,22 +41,27 @@ impl Kbd {
     pub fn label(label: impl Into<SharedString>) -> Self {
         Self {
             label: Some(label.into()),
+            strokes: Vec::new(),
             ..Self::new(Keystroke::default())
         }
     }
 
-    /// The keystroke this tag shows; empty for a [`Kbd::label`].
-    pub(crate) fn keystroke(&self) -> &Keystroke {
-        &self.stroke
+    /// The keystrokes this tag shows; empty for a [`Kbd::label`].
+    pub(crate) fn keystrokes(&self) -> &[Keystroke] {
+        &self.strokes
     }
 
-    /// The text this tag shows: its label, or its keystroke formatted for the
+    /// The text this tag shows: its label, or its keystrokes formatted for the
     /// platform.
     fn text(&self) -> SharedString {
         match &self.label {
             Some(label) => label.clone(),
-            None => Self::format(&self.stroke).into(),
+            None => self.join_strokes(Self::format).into(),
         }
+    }
+
+    fn join_strokes(&self, text: impl Fn(&Keystroke) -> String) -> String {
+        self.strokes.iter().map(text).collect::<Vec<_>>().join(" ")
     }
 
     /// Set the appearance of the keybinding, default is `true`.
@@ -111,20 +116,26 @@ impl Kbd {
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        binding
+        let strokes: Vec<_> = binding
             .keystrokes()
-            .first()
-            .map(Self::from_keybinding_keystroke)
+            .iter()
+            .map(Self::bound_keystroke)
+            .collect();
+        let first = strokes.first()?.clone();
+        Some(Self {
+            strokes,
+            ..Self::new(first)
+        })
     }
 
-    /// Show a keystroke as it was bound. On Windows its inner keystroke is
+    /// A keystroke as it was bound. On Windows its inner keystroke is
     /// what the keyboard reports instead: `alt-+` for `alt-shift-=`.
-    fn from_keybinding_keystroke(key: &KeybindingKeystroke) -> Self {
-        Self::new(Keystroke {
+    fn bound_keystroke(key: &KeybindingKeystroke) -> Keystroke {
+        Keystroke {
             modifiers: *key.modifiers(),
             key: key.key().into(),
             key_char: None,
-        })
+        }
     }
 
     /// Return the Platform specific keybinding string by KeyStroke
@@ -270,7 +281,10 @@ impl RenderOnce for Kbd {
             // frame; a no-op outside test-support builds.
             .debug_selector(|| match &self.label {
                 Some(label) => format!("kbd:{label}"),
-                None => format!("kbd:{}", self.stroke.unparse(cx.platform_info().os)),
+                None => {
+                    let os = cx.platform_info().os;
+                    format!("kbd:{}", self.join_strokes(|stroke| stroke.unparse(os)))
+                }
             })
             .text_color(cx.theme().muted_foreground)
             .bg(cx.theme().tokens.muted)
@@ -385,9 +399,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_chord_binding_shows_every_keystroke() {
+        use super::Kbd;
+        use gpui::{KeyBinding, Keystroke, NoAction};
+
+        let binding = KeyBinding::new("ctrl-k ctrl-s", NoAction, None);
+        let format = |stroke| Kbd::format(&Keystroke::parse(stroke).unwrap());
+        assert_eq!(
+            Kbd::from_binding(&binding).unwrap().text().as_str(),
+            format!("{} {}", format("ctrl-k"), format("ctrl-s"))
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
-    fn test_from_keybinding_keystroke() {
+    fn test_bound_keystroke() {
         use super::Kbd;
         use gpui::{KeybindingKeystroke, Keystroke, Modifiers};
 
@@ -401,9 +428,6 @@ mod tests {
             },
             "=".into(),
         );
-        assert_eq!(
-            Kbd::format(Kbd::from_keybinding_keystroke(&key).keystroke()),
-            "Alt+Shift+="
-        );
+        assert_eq!(Kbd::format(&Kbd::bound_keystroke(&key)), "Alt+Shift+=");
     }
 }

@@ -133,7 +133,7 @@ make dev
 | 加载提示消失，但 canvas 仍为空白 | 在 `run` 返回之后继续查看 Console。`Auto` 先尝试 WebGPU，再尝试 WebGL2；若都失败，检查浏览器 GPU 支持、策略和硬件加速。Web 运行时不能打开第二个顶层窗口。 |
 | 启动时 panic 或文字缺失 | 先于窗口注册 IBM Plex Sans 和初始主题所用的每种字体。画廊的 `add_fonts(...).expect(...)` 与 `open_window(...).expect(...)` 会把错误变成 panic；panic hook 会将其输出到 Console。 |
 | 中日韩文字显示方块或字形不对 | 确认字符是否在打包子集中，再检查 Canvas 回退策略和浏览器实际字体覆盖。若需要准确整行排版，应下载合适的原始字体。 |
-| 图标空白 | 检查实际请求 URL、HTTP 状态及 CORS。`Assets::load` 会直接拼接 endpoint 和 `/assets/icons/...`：如果 endpoint 像画廊一样以 `/` 结尾，URL 中会出现 `//assets/`。自己的应用应使用不带末尾斜杠的 endpoint。即使本地开发，画廊固定的资源端点仍指向已发布站点。资源加载器会缓存成功下载的图标，但本身不会请求刷新窗口；如果图标仍为空白，可以触发重新渲染并查看 Console 中的资源错误。 |
+| 图标空白 | 检查实际请求 URL、HTTP 状态及 CORS。`Assets::load` 会直接拼接 endpoint 和 `/assets/icons/...`：如果 endpoint 像画廊一样以 `/` 结尾，URL 中会出现 `//assets/`。自己的应用应使用不带末尾斜杠的 endpoint。即使本地开发，画廊固定的资源端点仍指向已发布站点。资源加载器会缓存成功下载的图标，并在调用 `gpui_kit::init(cx)` 后重绘所有窗口。返回 4xx（408 和 429 除外）的图标在页面重新加载前不会再次请求，如果图标仍为空白，请查看 Console 中的资源错误。 |
 
 ## 包体大小与网络分发
 

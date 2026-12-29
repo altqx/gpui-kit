@@ -129,6 +129,9 @@ pub struct ThemeColor {
     pub group_box: Hsla,
     /// Text color for GroupBox.
     pub group_box_foreground: Hsla,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) group_box_title_foreground: Option<Hsla>,
     /// Input caret color (Blinking cursor).
     pub caret: Hsla,
     /// Chart 1 color (`chart.1` in the theme file).

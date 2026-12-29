@@ -338,7 +338,10 @@ fn animation_frames(
                 }
                 decoded.push(frame);
             }
-            Err(error) => tracing::debug!(%error, "Skipping an invalid TextView image frame"),
+            Err(error) => {
+                tracing::debug!(%error, "Stopped reading TextView image frames at a decode error");
+                break;
+            }
         }
     }
     if decoded.is_empty() {

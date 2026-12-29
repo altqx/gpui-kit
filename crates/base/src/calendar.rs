@@ -2,12 +2,23 @@ use crate::{A11yDisabledExt as _, TestSupportExt as _};
 use std::rc::Rc;
 
 use crate::{LogicalStyledExt as _, h_flex, styled::StyledExt as _, v_flex};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use jiff::civil::{self, Weekday};
+
+const CONTEXT: &str = "Calendar";
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([gpui::KeyBinding::new(
+        "enter",
+        gpui::NoAction,
+        Some(CONTEXT),
+    )]);
+}
 
 /// A controlled calendar value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,10 +241,14 @@ impl CalendarState {
         {
             return false;
         }
+        if self.date != date {
+            self.focused_day = None;
+        }
         self.date = date;
         if let Some(v) = date.start() {
             self.current_month = v.month() as u8;
             self.current_year = v.year().into();
+            self.show_current_year_page();
         }
         true
     }
@@ -256,6 +271,7 @@ impl CalendarState {
             }
         };
         self.apply_date(next);
+        self.focused_day = Some(value);
         self.date.is_complete()
     }
     /// Activates a day item and emits [`CalendarEvent::Selected`] once the
@@ -293,6 +309,9 @@ impl CalendarState {
             .chunks(20)
             .map(<[_]>::to_vec)
             .collect();
+        self.show_current_year_page();
+    }
+    fn show_current_year_page(&mut self) {
         self.year_page = self
             .years
             .iter()
@@ -346,6 +365,9 @@ impl CalendarState {
     }
     pub fn prev_month(&mut self) {
         if self.current_month == 1 {
+            if self.current_year <= i32::from(civil::Date::MIN.year()) {
+                return;
+            }
             self.current_year -= 1;
             self.current_month = 12;
         } else {
@@ -354,6 +376,9 @@ impl CalendarState {
     }
     pub fn next_month(&mut self) {
         if self.current_month == 12 {
+            if self.current_year >= i32::from(civil::Date::MAX.year()) {
+                return;
+            }
             self.current_year += 1;
             self.current_month = 1;
         } else {
@@ -364,6 +389,9 @@ impl CalendarState {
         self.view
     }
     pub fn set_view(&mut self, view: CalendarView) {
+        if view.is_year() && !self.view.is_year() {
+            self.show_current_year_page();
+        }
         self.view = view;
     }
     pub fn current_year(&self) -> i32 {
@@ -393,8 +421,8 @@ impl CalendarState {
     }
 }
 impl CalendarState {
-    /// The day the keyboard acts on: the moved-to day, else the selected
-    /// day, else today, else the first of the visible month.
+    /// The day the keyboard acts on: the first visible one of the moved-to
+    /// day, the selected day and today, else the first of the visible month.
     fn keyboard_day(&self) -> civil::Date {
         let first = civil::Date::new(self.current_year as i16, self.current_month as i8, 1)
             .unwrap_or_else(|_| self.today());
@@ -404,9 +432,10 @@ impl CalendarState {
             n >= 0 && (n as usize) < self.number_of_months.max(1)
         };
         self.focused_day
-            .or(self.date.start())
-            .or_else(|| Some(self.today()))
-            .filter(visible)
+            .into_iter()
+            .chain(self.date.start())
+            .chain([self.today()])
+            .find(visible)
             .unwrap_or(first)
     }
 
@@ -505,6 +534,7 @@ pub struct CalendarItemState {
     muted: bool,
     disabled: bool,
     today: bool,
+    focused: bool,
 }
 
 impl CalendarItemState {
@@ -517,6 +547,7 @@ impl CalendarItemState {
             muted: false,
             disabled: false,
             today: false,
+            focused: false,
         }
     }
 
@@ -548,6 +579,11 @@ impl CalendarItemState {
         self
     }
 
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
     pub fn kind(&self) -> CalendarItemKind {
         self.kind
     }
@@ -570,6 +606,10 @@ impl CalendarItemState {
 
     pub fn is_today(&self) -> bool {
         self.today
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
     }
 }
 
@@ -828,6 +868,10 @@ impl RenderOnce for Calendar {
             }
         };
         if view.is_day() {
+            let keyboard_day = {
+                let s = self.state.read(cx);
+                s.focus_handle.is_focused(window).then(|| s.keyboard_day())
+            };
             for offset in 0..count {
                 let (year, month_number) = self.state.read(cx).offset_year_month(offset);
                 let weeks = days_in_month(year, month_number, self.first_day_of_week);
@@ -862,19 +906,23 @@ impl RenderOnce for Calendar {
                                 .muted(date.month() as u32 != m || disabled)
                                 .disabled(disabled)
                                 .today(date == today)
+                                .focused(date.month() as u32 == m && keyboard_day == Some(date))
                         };
-                        let mut item =
+                        let item =
                             CalendarItem::new(format!("calendar-{date}-{offset}-{week_index}"), st)
                                 .with_label((self.label)(st.kind(), date.day() as i32))
-                                .aria_label(date.to_string());
-                        if !st.is_disabled() {
-                            let entity = self.state.clone();
-                            item = item.on_click(move |_, _, cx| {
-                                entity.update(cx, |s, cx| {
-                                    s.activate_date(date, cx);
-                                })
-                            });
-                        }
+                                .role(Role::GridCell)
+                                .aria_label(date.to_string())
+                                .aria_selected(st.is_active())
+                                .when(st.is_focused(), |item| item.aria_active_descendant())
+                                .when(!st.is_disabled(), |item| {
+                                    let entity = self.state.clone();
+                                    item.on_click(move |_, _, cx| {
+                                        entity.update(cx, |s, cx| {
+                                            s.activate_date(date, cx);
+                                        })
+                                    })
+                                });
                         week_row = week_row.child((self.item)(item, st, window, cx));
                     }
                     month = month.child(week_row);
@@ -917,6 +965,8 @@ impl RenderOnce for Calendar {
         let first_day = self.first_day_of_week;
         v_flex()
             .id(self.id)
+            .role(Role::Grid)
+            .key_context(CONTEXT)
             .track_focus(&self.state.read(cx).focus_handle)
             .on_key_down(move |event, window, cx| {
                 let modifiers = event.keystroke.modifiers;
@@ -945,11 +995,17 @@ impl RenderOnce for Calendar {
 
 fn days_in_month(year: i32, month: u32, first_day: Weekday) -> Vec<Vec<civil::Date>> {
     let total = year as i64 * 12 + month as i64 - 1;
-    let year = total.div_euclid(12) as i16;
     let month = total.rem_euclid(12) as i8 + 1;
-    let first = civil::date(year, month, 1);
+    let Some(first) = i16::try_from(total.div_euclid(12))
+        .ok()
+        .and_then(|year| civil::Date::new(year, month, 1).ok())
+    else {
+        return vec![];
+    };
     let offset = first.weekday().since(first_day);
-    let start = first - jiff::Span::new().days(offset);
+    let Ok(start) = first.checked_sub(jiff::Span::new().days(offset)) else {
+        return vec![];
+    };
     let count = (first.days_in_month() + offset) as usize;
     start
         .series(jiff::Span::new().days(1))
@@ -999,6 +1055,73 @@ mod tests {
                 assert!(!s.handle_key("right", false, first, cx));
             })
         });
+    }
+
+    #[gpui::test]
+    fn the_keyboard_day_follows_other_date_changes(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(CalendarState::new);
+        cx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                let first = Weekday::Sunday;
+                s.apply_date(Date::Single(Some(civil::date(2026, 1, 9))));
+                assert!(s.handle_key("right", false, first, cx));
+                assert!(s.activate_date(civil::date(2026, 1, 20), cx));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 1, 21));
+                s.apply_date(Date::Single(Some(civil::date(2026, 3, 15))));
+                assert!(s.handle_key("right", false, first, cx));
+                assert_eq!(s.keyboard_day(), civil::date(2026, 3, 16));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn only_the_keyboard_day_of_a_focused_calendar_is_marked(cx: &mut gpui::TestAppContext) {
+        struct Marked {
+            calendar: Entity<CalendarState>,
+            days: Rc<RefCell<Vec<String>>>,
+        }
+        impl Render for Marked {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let days = self.days.clone();
+                days.borrow_mut().clear();
+                Calendar::new("marked-calendar", &self.calendar)
+                    .number_of_months(2)
+                    .item(move |item, state, _, _| {
+                        if state.is_focused() {
+                            let mut node = gpui::accesskit::Node::new(Role::GridCell);
+                            item.base.write_a11y_info(&mut node);
+                            days.borrow_mut()
+                                .push(node.label().unwrap_or("").to_string());
+                        }
+                        item.into_any_element()
+                    })
+            }
+        }
+        let days = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let days = days.clone();
+            move |window, cx| Marked {
+                calendar: cx.new(|cx| CalendarState::new(window, cx)),
+                days,
+            }
+        });
+        cx.update(|window, cx| {
+            let calendar = view.read(cx).calendar.clone();
+            calendar.update(cx, |state, cx| {
+                state.set_date(civil::date(2026, 4, 30), window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(days.borrow().is_empty());
+            let focus = calendar.read(cx).focus_handle.clone();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(*days.borrow(), ["2026-04-30"]);
+
+        cx.simulate_keystrokes("right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(*days.borrow(), ["2026-05-01"]);
     }
 
     #[gpui::test]
@@ -1138,6 +1261,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn months_stop_at_the_supported_date_range(cx: &mut gpui::TestAppContext) {
+        let s = state(cx, Date::Single(None));
+        s.update(cx, |s, _| {
+            s.apply_date(Date::Single(Some(civil::Date::MAX)));
+            s.next_month();
+            assert_eq!((s.current_year(), s.current_month()), (9999, 12));
+            s.number_of_months = 2;
+            let months = s.month_days();
+            assert_eq!(
+                months[0].last().and_then(|week| week.last()),
+                Some(&civil::Date::MAX)
+            );
+            assert!(months[1].is_empty());
+
+            s.apply_date(Date::Single(Some(civil::Date::MIN)));
+            s.prev_month();
+            assert_eq!((s.current_year(), s.current_month()), (-9999, 1));
+            assert_eq!(s.month_days().len(), 2);
+        });
+    }
+
+    #[gpui::test]
     fn six_week_month_is_not_truncated(cx: &mut gpui::TestAppContext) {
         let s = state(cx, Date::Single(Some(civil::date(2025, 8, 1))));
         s.update(cx, |s, _| {
@@ -1182,6 +1327,13 @@ mod tests {
             while s.next_year_page() {}
             assert!(!s.has_next_year_page());
             assert!(!s.next_year_page());
+
+            s.apply_date(Date::Single(Some(civil::date(2001, 1, 1))));
+            s.prev_month();
+            s.apply_year_range((1961, 2041));
+            s.next_month();
+            s.set_view(CalendarView::Year);
+            assert!(s.years_on_page().contains(&2001));
         });
     }
 

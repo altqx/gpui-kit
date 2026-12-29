@@ -133,6 +133,13 @@ impl Styled for NumberInput {
 
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.placeholder.is_empty()
+            && *self.state.read(cx).presentation().placeholder() != self.placeholder
+        {
+            self.state.update(cx, |state, cx| {
+                state.set_placeholder(self.placeholder.clone(), window, cx)
+            });
+        }
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
         let (bg, _) = input_style(self.disabled, cx);
         let border_color = if self.disabled {

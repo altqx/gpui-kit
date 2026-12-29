@@ -80,7 +80,8 @@ impl Presence {
         );
 
         let (progress, status) = if snapshot.target != target {
-            let reversing = target == snapshot.from;
+            let reversing = snapshot.from != snapshot.target
+                && matches!(status, MotionStatus::Delayed | MotionStatus::Running);
             let reversing_factor = if reversing {
                 (self.transition.sample(progress) * snapshot.reversing_factor
                     + (1.0 - snapshot.reversing_factor))

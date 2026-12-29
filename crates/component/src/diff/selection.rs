@@ -16,13 +16,15 @@ use gpui::{
 };
 use gpui_base::{
     ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
+    word_range_at,
 };
-use unicode_bidi::{BidiClass, bidi_class};
 
 use super::{
     DiffFile, DiffLinePosition, DiffSide, DiffTextPosition, TextHoverHandler,
     state::{decode_key, encode_key},
 };
+
+const CARET_ROUNDING_ERROR: Pixels = px(0.01);
 
 pub(crate) struct CodeRun {
     file: usize,
@@ -116,7 +118,7 @@ impl SelectionGeometry {
             })
             .2
     }
-    pub fn key_at(&self, point: Point<Pixels>, side: Option<DiffSide>) -> Option<u64> {
+    pub fn key_at(&self, point: Point<Pixels>, anchor: Option<(usize, DiffSide)>) -> Option<u64> {
         if let Some((count, position, cursor)) = self.multi_click.get() {
             let run = self.run_at(position, None)?;
             let line = &run.document.lines(run.side)[run.line_ix];
@@ -128,7 +130,7 @@ impl SelectionGeometry {
             let range = if count >= 3 {
                 0..line.display().len()
             } else {
-                word_range(line.display(), ix)?
+                word_range_at(line.display(), ix)?
             };
             self.multi_click
                 .set((!cursor).then_some((count, position, true)));
@@ -140,9 +142,12 @@ impl SelectionGeometry {
             ));
         }
         let point = point + self.bounds.origin + self.scroll_offset;
-        let run = self.run_at(point, side)?;
-        let ix =
-            run.display_range.start + run.layout.index_for_position(point).unwrap_or_else(|ix| ix);
+        let run = self.run_at(point, anchor)?;
+        let ix = run.display_range.start
+            + run
+                .layout
+                .index_for_position(point + gpui::point(CARET_ROUNDING_ERROR, px(0.)))
+                .unwrap_or_else(|ix| ix);
         let line = &run.document.lines(run.side)[run.line_ix];
         Some(encode_key(
             run.file,
@@ -151,19 +156,28 @@ impl SelectionGeometry {
         ))
     }
 
-    fn run_at(&self, point: Point<Pixels>, side: Option<DiffSide>) -> Option<&CodeRun> {
-        let side = side.or_else(|| {
+    pub fn source_at(&self, point: Point<Pixels>) -> Option<(usize, DiffSide)> {
+        self.run_at(point + self.bounds.origin + self.scroll_offset, None)
+            .map(|run| (run.file, run.side))
+    }
+
+    fn run_at(&self, point: Point<Pixels>, anchor: Option<(usize, DiffSide)>) -> Option<&CodeRun> {
+        let file = anchor.map(|(file, _)| file);
+        let side = anchor.map(|(_, side)| side).or_else(|| {
             self.runs
                 .iter()
                 .min_by(|a, b| {
                     distance_to_bounds(point, a.visible)
                         .total_cmp(&distance_to_bounds(point, b.visible))
+                        .then_with(|| {
+                            line_distance(point, a.visible).cmp(&line_distance(point, b.visible))
+                        })
                 })
                 .map(|run| run.side)
         })?;
         self.runs
             .iter()
-            .filter(|run| run.side == side)
+            .filter(|run| run.side == side && file.is_none_or(|file| run.file == file))
             .min_by(|a, b| {
                 line_distance(point, a.visible)
                     .cmp(&line_distance(point, b.visible))
@@ -187,104 +201,6 @@ pub(super) fn clip_highlight(range: Range<usize>, chunk: &Range<usize>) -> Optio
     let start = range.start.max(chunk.start);
     let end = range.end.min(chunk.end);
     (start < end).then(|| start - chunk.start..end - chunk.start)
-}
-
-/// One character's role in a native word selection, as
-/// `gpui_base::text_boundary` classifies it: word and whitespace runs
-/// connect, a newline or punctuation never does.
-#[derive(Clone, Copy)]
-enum WordKind {
-    Word,
-    Whitespace,
-    Break,
-}
-
-fn word_kind(character: char) -> WordKind {
-    if is_word_character(character) {
-        WordKind::Word
-    } else if character.is_whitespace() && !matches!(character, '\n' | '\r') {
-        WordKind::Whitespace
-    } else {
-        WordKind::Break
-    }
-}
-
-/// The characters Base joins into one word.
-///
-/// Scripts are listed one by one rather than taken from
-/// `char::is_alphanumeric`, which would also join runs of CJK ideographs that
-/// have no spaces to break on. Hebrew, Arabic and Korean do separate words
-/// with spaces, so their letters, digits and combining marks are words.
-fn is_word_character(character: char) -> bool {
-    let hebrew_or_arabic = matches!(
-        character,
-        '\u{0590}'..='\u{05FF}'
-            | '\u{0600}'..='\u{06FF}'
-            | '\u{0750}'..='\u{077F}'
-            | '\u{0870}'..='\u{08FF}'
-            | '\u{FB1D}'..='\u{FB4F}'
-            | '\u{FB50}'..='\u{FDFF}'
-            | '\u{FE70}'..='\u{FEFF}'
-            | '\u{10EC0}'..='\u{10EFF}'
-    ) && (character.is_alphanumeric()
-        || bidi_class(character) == BidiClass::NSM);
-
-    character == '_'
-        || character.is_ascii_alphanumeric()
-        || matches!(
-            character,
-            '\u{00C0}'..='\u{024F}'
-                | '\u{0400}'..='\u{04FF}'
-                | '\u{1E00}'..='\u{1EFF}'
-                | '\u{0300}'..='\u{036F}'
-        )
-        || hebrew_or_arabic
-        || matches!(
-            character,
-            '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}'
-        )
-}
-
-/// Match Base's bounded native word selection across rendering chunks.
-///
-/// Classification and the 128-character flank bound follow
-/// `gpui_base::text_boundary`, so a double-click selects the same text in a
-/// diff as it does in an input or a text view.
-pub(super) fn word_range(text: &str, mut offset: usize) -> Option<Range<usize>> {
-    offset = offset.min(text.len());
-    while !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    if offset == text.len() {
-        // A click past the last character selects the word ending there, as
-        // Base does for a word or number that ends a right-to-left paragraph.
-        let last = text
-            .chars()
-            .next_back()
-            .filter(|character| !matches!(character, '\n' | '\r'))?;
-        offset -= last.len_utf8();
-    }
-    let character = text[offset..].chars().next()?;
-    let kind = word_kind(character);
-    let connects = |character: &char| {
-        matches!(
-            (kind, word_kind(*character)),
-            (WordKind::Word, WordKind::Word) | (WordKind::Whitespace, WordKind::Whitespace)
-        )
-    };
-    let start = text[..offset]
-        .chars()
-        .rev()
-        .take(128)
-        .take_while(connects)
-        .fold(offset, |offset, character| offset - character.len_utf8());
-    let end = offset + character.len_utf8();
-    let end = text[end..]
-        .chars()
-        .take(128)
-        .take_while(connects)
-        .fold(end, |offset, character| offset + character.len_utf8());
-    Some(start..end)
 }
 
 fn distance_to_bounds(point: Point<Pixels>, bounds: Bounds<Pixels>) -> f32 {

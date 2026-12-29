@@ -1180,15 +1180,13 @@ impl PopupMenu {
     }
 
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(active_submenu) = self.active_submenu() {
-            active_submenu.update(cx, |view, cx| {
-                view.selected_index = None;
-                cx.notify();
-            });
-            return true;
-        }
-
-        return false;
+        let Some(active_submenu) = self.active_submenu() else {
+            return false;
+        };
+        active_submenu.update(cx, |view, cx| {
+            cx.notify();
+            view.selected_index.take().is_some()
+        })
     }
 
     fn _focus_parent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1259,13 +1257,14 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Do not dismiss, if click inside the parent menu
-        if let Some(parent) = self.parent_menu.as_ref() {
-            if let Some(parent) = parent.upgrade() {
-                if parent.read(cx).bounds.contains(position) {
-                    return;
-                }
+        // Do not dismiss, if click inside one of the menus this one opened from
+        let mut ancestor = self.parent_menu.clone();
+        while let Some(menu) = ancestor.and_then(|menu| menu.upgrade()) {
+            let menu = menu.read(cx);
+            if menu.bounds.contains(position) {
+                return;
             }
+            ancestor = menu.parent_menu.clone();
         }
 
         // Do not dismiss, if there have an active submenu, the click may be
@@ -1384,7 +1383,7 @@ impl PopupMenu {
             .on_hover(cx.listener(move |this, hovered, window, cx| {
                 // A disabled row is not an interaction target: selecting it
                 // would open its submenu and let the arrow keys enter it.
-                if *hovered && clickable {
+                if *hovered {
                     // Pointing elsewhere closes the open submenu; take back
                     // the focus the keyboard may have moved into it.
                     if this.selected_index != Some(ix)
@@ -1394,7 +1393,7 @@ impl PopupMenu {
                     {
                         this.focus_handle.focus(window, cx);
                     }
-                    this.selected_index = Some(ix);
+                    this.selected_index = clickable.then_some(ix);
                 } else if !is_submenu
                     && this.selected_index == Some(ix)
                     // A key press ends hover under a still pointer; keep the
@@ -1712,7 +1711,7 @@ impl Render for PopupMenu {
         let mut position = 0;
 
         let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
+            let window_half_height = window.viewport_size().height * 0.5;
             window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
         });
 
@@ -2177,6 +2176,110 @@ mod tests {
         assert!(focused(&submenu, cx), "Left enters the submenu");
         cx.dispatch_action(SelectRight);
         assert!(focused(&menu, cx), "Right goes back to its parent");
+    }
+
+    struct NestedMenus {
+        menu: Entity<PopupMenu>,
+        moved_left: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for NestedMenus {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let moved_left = self.moved_left.clone();
+            div()
+                .size_full()
+                .flex()
+                .items_start()
+                .on_action(move |_: &SelectLeft, _, _| moved_left.set(moved_left.get() + 1))
+                .child(self.menu.clone())
+        }
+    }
+
+    fn open_nested_menus(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<NestedMenus>, &mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                menu.item(PopupMenuItem::new("About")).submenu(
+                    "Settings",
+                    window,
+                    cx,
+                    |menu, window, cx| {
+                        menu.submenu("More", window, cx, |menu, _, _| {
+                            menu.item(PopupMenuItem::new("Info"))
+                        })
+                    },
+                )
+            });
+            NestedMenus {
+                menu,
+                moved_left: Rc::default(),
+            }
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        cx.update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                menu.selected_index = Some(1);
+                menu.focus_handle.focus(window, cx);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        (host, cx)
+    }
+
+    #[gpui::test]
+    fn left_on_a_highlighted_submenu_row_reaches_the_menu_bar(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = open_nested_menus(cx);
+        let (menu, moved_left) =
+            host.read_with(cx, |host, _| (host.menu.clone(), host.moved_left.clone()));
+        let submenu = menu
+            .read_with(cx, |menu, _| menu.active_submenu())
+            .expect("the submenu is open");
+
+        submenu.update(cx, |submenu, _| submenu.selected_index = Some(0));
+        cx.dispatch_action(SelectLeft);
+        assert_eq!(moved_left.get(), 0, "Left first leaves the submenu");
+        assert_eq!(submenu.read_with(cx, |menu, _| menu.selected_index), None);
+
+        cx.dispatch_action(SelectLeft);
+        assert_eq!(moved_left.get(), 1, "then moves on to the previous menu");
+    }
+
+    #[gpui::test]
+    fn a_press_in_the_first_of_three_open_menus_keeps_them_open(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+
+        let (host, cx) = open_nested_menus(cx);
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        let second = menu
+            .read_with(cx, |menu, _| menu.active_submenu())
+            .expect("the second menu is open");
+        second.update(cx, |menu, cx| {
+            menu.selected_index = Some(0);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let third = second
+            .read_with(cx, |menu, _| menu.active_submenu())
+            .expect("the third menu is open");
+        assert!(third.read_with(cx, |menu, _| menu.bounds.size.width > px(0.)));
+
+        let dismissed = Rc::new(std::cell::Cell::new(false));
+        cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&menu, move |_, _: &DismissEvent, _| dismissed.set(true))
+                .detach();
+        });
+        let bounds = menu.read_with(cx, |menu, _| menu.bounds);
+        let first_row = bounds.origin + point(px(20.), px(15.));
+        cx.simulate_mouse_down(first_row, MouseButton::Left, Modifiers::default());
+        assert!(!dismissed.get());
+
+        let outside = bounds.bottom_left() + point(px(20.), px(200.));
+        cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        assert!(dismissed.get());
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub enum BlockNode {
         /// Only contains ListItem, others will be ignored
         children: Vec<BlockNode>,
         ordered: bool,
-        /// The first ordinal for an ordered list. HTML lists leave this unset.
+        /// The first ordinal for an ordered list.
         start: Option<u32>,
         span: Option<Span>,
     },
@@ -655,7 +655,7 @@ impl BlockNode {
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Reconstruct the list source, indenting nested lists and
                     // restoring list markers and task-list checkboxes.
-                    text.push_str(&list_selected_source(children, *ordered, *start, ""));
+                    text.push_str(&list_selected_source(children, *ordered, *start));
                 } else {
                     text.push_str(&Self::children_text(children, kind));
                 }
@@ -759,6 +759,21 @@ impl BlockNode {
 
     fn children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
         let mut text = String::new();
+        if matches!(kind, BlockTextKind::SelectedSource) {
+            for child in children {
+                let source = child.text_by_kind(kind);
+                let source = source.trim_end_matches('\n');
+                if source.is_empty() {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(source);
+                text.push('\n');
+            }
+            return text;
+        }
         for child in children.iter() {
             text.push_str(&child.text_by_kind(kind));
         }
@@ -1171,10 +1186,18 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
     }));
 }
 
+fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+fn fenced_code(lang: &str, code: &str) -> String {
+    let fence = "`".repeat((longest_backtick_run(code) + 1).max(3));
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
-/// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
-/// operates on an already-sliced run, so it can reconstruct the Markdown
+/// It operates on an already-sliced run, so it can reconstruct the Markdown
 /// source for a *partial* text selection. Applied inside-out (innermost markup
 /// first) so nested emphasis like `**_x_**` round-trips.
 pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
@@ -1184,7 +1207,13 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
 
     let mut out = text.to_string();
     if mark.code {
-        out = format!("`{}`", out);
+        let ticks = "`".repeat(longest_backtick_run(&out) + 1);
+        let pad = if out.starts_with('`') || out.ends_with('`') {
+            " "
+        } else {
+            ""
+        };
+        out = format!("{ticks}{pad}{out}{pad}{ticks}");
     }
     if mark.italic {
         out = format!("*{}*", out);
@@ -1288,21 +1317,22 @@ impl MarkdownSource {
         if start >= end {
             return;
         }
-        let mut cursor = start;
-        for (range, mark) in marks {
-            let lo = range.start.max(start);
-            let hi = range.end.min(end);
-            if lo >= hi {
-                continue;
+        let mut boundaries: Vec<usize> = marks
+            .iter()
+            .flat_map(|(range, _)| [range.start, range.end])
+            .filter(|boundary| (start..end).contains(boundary))
+            .chain([start, end])
+            .collect();
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        for piece in boundaries.windows(2) {
+            let mut merged = TextMark::default();
+            for (range, mark) in marks {
+                if range.start <= piece[0] && range.end >= piece[1] {
+                    merged.merge(mark.clone());
+                }
             }
-            if cursor < lo {
-                self.push_str(&text[cursor..lo]);
-            }
-            self.push_marked(&text[lo..hi], mark);
-            cursor = hi;
-        }
-        if cursor < end {
-            self.push_str(&text[cursor..end]);
+            self.push_marked(&text[piece[0]..piece[1]], &merged);
         }
     }
 
@@ -1483,13 +1513,25 @@ fn table_selected_source(table: &Table) -> String {
         _ => {}
     }
 
+    let rows: Vec<Vec<String>> = table
+        .children
+        .iter()
+        .map(|row| {
+            row.children
+                .iter()
+                .map(|cell| cell_source(cell).trim().replace('|', "\\|"))
+                .collect()
+        })
+        .collect();
+    let is_selected = |cells: &Vec<String>| cells.iter().any(|cell| !cell.is_empty());
+    let first_selected = rows.iter().position(is_selected).unwrap_or(0);
+    let last_selected = rows.iter().rposition(is_selected).unwrap_or(0);
+
     let mut lines: Vec<String> = Vec::new();
-    for (row_ix, row) in table.children.iter().enumerate() {
-        let cells: Vec<String> = row
-            .children
-            .iter()
-            .map(|cell| cell_source(cell).trim().to_string())
-            .collect();
+    for (row_ix, (row, cells)) in table.children.iter().zip(&rows).enumerate() {
+        if row_ix > 0 && !(first_selected..=last_selected).contains(&row_ix) {
+            continue;
+        }
         lines.push(format!("| {} |", cells.join(" | ")));
 
         // The Markdown delimiter row carries the column alignments and must
@@ -1534,24 +1576,18 @@ fn quoted_source(marker: Option<&SharedString>, text: &str) -> String {
 /// Reconstruct the Markdown source of the selected items of a list.
 ///
 /// Restores the list marker (`- ` / `N. `) and task-list checkbox (`[x] ` /
-/// `[ ] `) of each item, and recurses into nested lists with a deeper `indent`
-/// so nesting is preserved. `indent` is the leading whitespace for this level;
-/// nested levels are indented by the width of the parent marker so continuation
-/// and sub-list lines align under the item text. Items with no selected content
-/// are skipped but still consume an ordered number, so the remaining items keep
-/// their original numbering.
-fn list_selected_source(
-    children: &[BlockNode],
-    ordered: bool,
-    start: Option<u32>,
-    indent: &str,
-) -> String {
+/// `[ ] `) of each item, and indents its other lines, nested lists included,
+/// by the width of the marker so they align under the item text. Items with no
+/// selected content are skipped but still consume an ordered number, so the
+/// remaining items keep their original numbering.
+fn list_selected_source(children: &[BlockNode], ordered: bool, start: Option<u32>) -> String {
     let mut out = String::new();
     let mut item_ix = 0usize;
 
     for child in children {
         let BlockNode::ListItem {
             children: item_children,
+            spread,
             checked,
             ..
         } = child
@@ -1569,62 +1605,43 @@ fn list_selected_source(
             Some(false) => "[ ] ",
             None => "",
         };
-        let child_indent = format!("{}{}", indent, " ".repeat(marker.len()));
-
-        // Split the item into its own content and any nested lists, so the
-        // nested lists can be indented under the content.
-        let mut content = String::new();
-        let mut nested = String::new();
-        for sub in item_children {
-            if let BlockNode::List {
-                children: sub_children,
-                ordered: sub_ordered,
-                start: sub_start,
-                ..
-            } = sub
-            {
-                nested.push_str(&list_selected_source(
-                    sub_children,
-                    *sub_ordered,
-                    *sub_start,
-                    &child_indent,
-                ));
-            } else {
-                content.push_str(&sub.text_by_kind(BlockTextKind::SelectedSource));
-            }
-        }
-        let content = content.trim_end_matches('\n');
-
-        if content.is_empty() && nested.is_empty() {
-            item_ix += 1;
-            continue;
-        }
-
-        if content.is_empty() {
-            // An item whose only selected content is a nested list.
-            out.push_str(indent);
-            out.push_str(&marker);
-            out.push_str(checkbox.trim_end());
-            out.push('\n');
-        } else {
-            // The first line carries the marker and checkbox; continuation
-            // lines are indented to align under the item text.
-            let mut lines = content.lines();
-            if let Some(first) = lines.next() {
-                out.push_str(indent);
-                out.push_str(&marker);
-                out.push_str(checkbox);
-                out.push_str(first);
-                out.push('\n');
-            }
-            for line in lines {
-                out.push_str(&child_indent);
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        out.push_str(&nested);
+        let indent = " ".repeat(marker.len());
         item_ix += 1;
+
+        let mut content = String::new();
+        for sub in item_children {
+            let source = sub.text_by_kind(BlockTextKind::SelectedSource);
+            let source = source.trim_end_matches('\n');
+            if source.is_empty() {
+                continue;
+            }
+            if content.is_empty() {
+                if checked.is_some() && matches!(sub, BlockNode::List { .. }) {
+                    content.push('\n');
+                }
+            } else if *spread || matches!(sub, BlockNode::Paragraph(_)) {
+                content.push_str("\n\n");
+            } else {
+                content.push('\n');
+            }
+            content.push_str(source);
+        }
+
+        let mut lines = content.lines();
+        let Some(first) = lines.next() else {
+            continue;
+        };
+        out.push_str(&marker);
+        out.push_str(checkbox);
+        out.push_str(first);
+        out.push('\n');
+        for line in lines {
+            if !line.is_empty() {
+                out.push_str(&indent);
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
     }
 
     out
@@ -2107,10 +2124,7 @@ impl Paragraph {
             merge_images(&mut selected, &mut pending_images);
         }
         selected.merge(trailing_range);
-        if !trailing.emitted
-            && enters_image
-            && !matches!(selected, SourceRangeSelection::Unselected)
-        {
+        if run.is_empty() && enters_image && !matches!(selected, SourceRangeSelection::Unselected) {
             merge_images(&mut selected, &mut pending_images);
         }
         selected
@@ -2194,9 +2208,9 @@ impl Paragraph {
             offset = 0;
         }
 
-        let trailing = emit_run(&self.state, &run, &mut pending_images, &mut source);
+        emit_run(&self.state, &run, &mut pending_images, &mut source);
         // Trailing images have no run after them to flush them.
-        if !trailing.emitted && enters_image && !source.is_empty() {
+        if run.is_empty() && enters_image && !source.is_empty() {
             source.push_images(&pending_images);
         }
 
@@ -2319,6 +2333,7 @@ struct TableColumnWidths {
     rem_size: Pixels,
     mono_family: SharedString,
     inline_code: HighlightStyle,
+    inline_code_style: StyleRefinement,
     /// Maxima from ordinary text only. Custom cells may shrink after an update.
     widths: Vec<f32>,
     custom_cells: Vec<(usize, usize)>,
@@ -2797,7 +2812,7 @@ impl CodeBlock {
         // Trim trailing newlines so the closing fence sits on its own line
         // directly after the last code line (no blank line before it).
         let code = code.trim_end_matches('\n');
-        format!("```{}\n{}\n```", lang, code)
+        fenced_code(&lang, code)
     }
 
     pub(super) fn text(&self) -> String {
@@ -3631,8 +3646,8 @@ impl Paragraph {
 
 /// The element id of a block that needs one, from `kind` and the block's
 /// source start, which is unique across a parsed Markdown document. The HTML
-/// parser records no spans, so its blocks fall back to their index among
-/// their siblings: unique among them, though not across nesting levels.
+/// parser records no spans, so its blocks fall back to the `ix` of their
+/// [`NodeRenderOptions`], which tells blocks of different parents apart.
 fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
 }
@@ -3779,6 +3794,7 @@ fn measure_table_columns(
                     && cached.rem_size == rem_size
                     && cached.mono_family == mono_family
                     && cached.inline_code == inline_code
+                    && cached.inline_code_style == *node_cx.style.inline_code_style()
                     && cached.text_system == text_system_id(window)
             })
             .cloned()
@@ -3792,6 +3808,7 @@ fn measure_table_columns(
             rem_size,
             mono_family,
             inline_code,
+            inline_code_style: node_cx.style.inline_code_style().clone(),
             widths,
             custom_cells,
         });
@@ -3910,66 +3927,18 @@ fn measure_table_text_columns(
 
 impl Paragraph {
     fn to_markdown(&self) -> String {
-        if self.children.iter().any(|node| node.custom.is_some()) {
-            let mut source = MarkdownSource::default();
-            for node in &self.children {
-                if node.custom.is_some() {
-                    source.push_object(node);
-                } else {
-                    source.push_text(&node.text, &node.marks, 0..node.text.len());
-                    if let Some(image) = &node.image {
-                        source.push_str(&image_markdown(image));
-                    }
+        let mut source = MarkdownSource::default();
+        for node in &self.children {
+            if node.custom.is_some() {
+                source.push_object(node);
+            } else {
+                source.push_text(&node.text, &node.marks, 0..node.text.len());
+                if let Some(image) = &node.image {
+                    source.push_str(&image_markdown(image));
                 }
             }
-            let mut text = source.finish();
-            text.push_str("\n\n");
-            return text;
         }
-        let mut text = self
-            .children
-            .iter()
-            .map(|text_node| {
-                let mut text = text_node.text.to_string();
-                for (range, style) in &text_node.marks {
-                    if style.bold {
-                        text = format!("**{}**", &text_node.text[range.clone()]);
-                    }
-                    if style.italic {
-                        text = format!("*{}*", &text_node.text[range.clone()]);
-                    }
-                    if style.strikethrough {
-                        text = format!("~~{}~~", &text_node.text[range.clone()]);
-                    }
-                    if style.code {
-                        text = format!("`{}`", &text_node.text[range.clone()]);
-                    }
-                    if style.highlight.is_some() {
-                        text = format!("=={}==", &text_node.text[range.clone()]);
-                    }
-                    if style.script.is_some() {
-                        text = wrap_with_mark(&text_node.text[range.clone()], style);
-                        continue;
-                    }
-                    if let Some(link) = &style.link {
-                        text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
-                    }
-                }
-
-                if let Some(image) = &text_node.image {
-                    let alt = image.alt.clone().unwrap_or_default();
-                    let title = image
-                        .title
-                        .clone()
-                        .map_or(String::new(), |t| format!(" \"{}\"", t));
-                    text.push_str(&format!("![{}]({}{})", alt, image.url, title))
-                }
-
-                text
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
+        let mut text = source.finish();
         text.push_str("\n\n");
         text
     }
@@ -4051,13 +4020,10 @@ impl BlockNode {
                         .join("\n")
                 )
             }
-            BlockNode::CodeBlock(code_block) => {
-                format!(
-                    "```{}\n{}\n```",
-                    code_block.lang.clone().unwrap_or_default(),
-                    code_block.code()
-                )
-            }
+            BlockNode::CodeBlock(code_block) => fenced_code(
+                &code_block.lang.clone().unwrap_or_default(),
+                &code_block.code(),
+            ),
             BlockNode::Table(table) => table.to_markdown(),
             BlockNode::Break { html, .. } => {
                 if *html {
@@ -4107,7 +4073,7 @@ impl BlockNode {
             .relative()
             .items_start()
             .content_start()
-            .when(!options.todo && checked.is_none(), |this| {
+            .when(checked.is_none(), |this| {
                 // The marker hangs in an indent column, right-aligned against
                 // the text like an outside list marker, and steps back in
                 // color so the item text leads.
@@ -4238,26 +4204,22 @@ impl BlockNode {
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
 
                         for (child_ix, child) in children.iter().enumerate() {
+                            let child_options = NodeRenderOptions {
+                                depth: options.depth + 1,
+                                is_last: true,
+                                ..options.child(child_ix)
+                            };
                             match child {
                                 BlockNode::Paragraph { .. } => {
-                                    let continuation = child_ix > 0;
+                                    let continuation = !items.is_empty();
                                     let last_not_list = continuation
                                         && !matches!(
                                             children[child_ix - 1],
                                             BlockNode::List { .. }
                                         );
 
-                                    let text = child.render_block(
-                                        NodeRenderOptions {
-                                            depth: options.depth + 1,
-                                            todo: checked.is_some(),
-                                            is_last: true,
-                                            ..options
-                                        },
-                                        node_cx,
-                                        window,
-                                        cx,
-                                    );
+                                    let text =
+                                        child.render_block(child_options, node_cx, window, cx);
 
                                     // Continuation paragraph — stack vertically below
                                     // the previous row, indented to align with the text
@@ -4303,20 +4265,16 @@ impl BlockNode {
                                         indent,
                                     ));
                                 }
-                                BlockNode::List { .. } => {
+                                BlockNode::List { .. } if !items.is_empty() => {
                                     items.push(div().ml(indent).child(child.render_block(
-                                        NodeRenderOptions {
-                                            depth: options.depth + 1,
-                                            todo: checked.is_some(),
-                                            is_last: true,
-                                            ..options
-                                        },
+                                        child_options,
                                         node_cx,
                                         window,
                                         cx,
                                     )));
                                 }
-                                BlockNode::Root { .. }
+                                BlockNode::List { .. }
+                                | BlockNode::Root { .. }
                                 | BlockNode::Heading { .. }
                                 | BlockNode::Blockquote { .. }
                                 | BlockNode::Surface { .. }
@@ -4324,19 +4282,10 @@ impl BlockNode {
                                 | BlockNode::Custom { .. }
                                 | BlockNode::Table(_)
                                 | BlockNode::HorizontalRule { .. } => {
-                                    let block = child.render_block(
-                                        NodeRenderOptions {
-                                            depth: options.depth + 1,
-                                            todo: checked.is_some(),
-                                            is_last: true,
-                                            ..options
-                                        },
-                                        node_cx,
-                                        window,
-                                        cx,
-                                    );
+                                    let block =
+                                        child.render_block(child_options, node_cx, window, cx);
 
-                                    if child_ix == 0 {
+                                    if items.is_empty() {
                                         items.push(Self::render_list_item_row(
                                             block,
                                             ix,
@@ -4366,6 +4315,18 @@ impl BlockNode {
                                 | BlockNode::Definition { .. }
                                 | BlockNode::Unknown => {}
                             }
+                        }
+                        if items.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle,
+                                &node_cx.style,
+                                window.line_height(),
+                                indent,
+                            ));
                         }
                         items
                     })
@@ -4651,11 +4612,6 @@ impl BlockNode {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            // Align the content box, not its text: GPUI
-                            // paints `text_align` with an offset that
-                            // `TextLayout` hit-testing leaves out, so
-                            // aligned text could not be selected where it
-                            // shows.
                             .when(align == ColumnumnAlign::Center, |this| this.items_center())
                             .when(align == ColumnumnAlign::Right, |this| this.items_end())
                             .px_3()
@@ -4740,11 +4696,10 @@ impl BlockNode {
                     };
                     node.render_block(
                         NodeRenderOptions {
-                            ix,
                             is_first,
                             prev,
                             is_last: options.is_last && ix + 1 == children.len(),
-                            ..options
+                            ..options.child(ix)
                         },
                         node_cx,
                         window,
@@ -4833,7 +4788,7 @@ impl BlockNode {
                                         NodeRenderOptions {
                                             is_first,
                                             prev,
-                                            ..options.is_last(is_last)
+                                            ..options.child(index).is_last(is_last)
                                         },
                                         node_cx,
                                         window,
@@ -4879,6 +4834,7 @@ impl BlockNode {
                                     is_first,
                                     prev,
                                     ..options
+                                        .child(ix)
                                         .is_last(children[ix + 1..].iter().all(Self::draws_nothing))
                                 },
                                 node_cx,
@@ -4909,10 +4865,9 @@ impl BlockNode {
                             item,
                             item_index,
                             NodeRenderOptions {
-                                ix,
                                 ordered: *ordered,
                                 list_start: *start,
-                                ..options
+                                ..options.child(ix)
                             },
                             node_cx,
                             window,
@@ -5311,6 +5266,7 @@ mod tests {
         let document = crate::text::document::ParsedDocument {
             source: source.into(),
             footnotes: None,
+            aligns_across_blocks: false,
             blocks: Arc::new(vec![block.clone()]),
         };
         assert!(!block.has_selection());
@@ -6231,6 +6187,20 @@ mod tests {
                         widths
                     );
                     assert!(Arc::ptr_eq(&cached, &cached_column_widths(&table)));
+
+                    let node_cx = NodeContext {
+                        style: Arc::new(
+                            TextViewStyle::default()
+                                .with_inline_code(inline_code)
+                                .with_inline_code_style(
+                                    StyleRefinement::default().text_size(px(80.)),
+                                ),
+                        ),
+                        ..Default::default()
+                    };
+                    let restyled = measure_table_columns(&table, 2, &node_cx, window, cx);
+                    assert_eq!(restyled[0], widths[0]);
+                    assert!(restyled[1] > widths[1]);
                 });
             }
         });
@@ -6485,6 +6455,55 @@ mod tests {
         let mark = TextMark::default().bold().italic();
         // Inner (italic) is applied first, then bold: `***x***`.
         assert_eq!(reconstruct_markdown("x", &[(0..1, mark)], 0..1), "***x***");
+
+        let marks = [
+            (2..3, TextMark::default().italic()),
+            (0..5, TextMark::default().bold()),
+        ];
+        assert_eq!(reconstruct_markdown("a b c", &marks, 0..5), "**a *b* c**");
+        assert_eq!(reconstruct_markdown("a b c", &marks, 0..2), "**a **");
+    }
+
+    #[test]
+    fn code_with_backticks_gets_a_longer_delimiter() {
+        let code = |text: &str| {
+            let mark = TextMark::default().code();
+            reconstruct_markdown(text, &[(0..text.len(), mark)], 0..text.len())
+        };
+        assert_eq!(code("a`b"), "``a`b``");
+        assert_eq!(code("a``b`"), "``` a``b` ```");
+
+        let example = "```rust\nlet x = 1;\n```";
+        assert_eq!(
+            selected_code_block(example, Some("md")).selected_text(SelectionFormat::Source),
+            format!("````md\n{example}\n````\n")
+        );
+    }
+
+    #[test]
+    fn paragraph_selected_source_leaves_out_an_image_the_selection_stops_before() {
+        use crate::text::format::markdown;
+
+        let source = "one ![x](u) two";
+        let document = markdown::parse(source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        {
+            let mut before = paragraph.children[1].state.lock().unwrap();
+            before.set_text("one ".into());
+            before.selection = Some((0..4).into());
+        }
+        paragraph.state.lock().unwrap().set_text(" two".into());
+        assert_eq!(paragraph.selected_source(), "one ");
+        assert_eq!(paragraph.selected_source_range().into_range(), Some(0..4));
+
+        set_paragraph_selection(paragraph, 0..4);
+        assert_eq!(paragraph.selected_source(), source);
+        assert_eq!(
+            paragraph.selected_source_range().into_range(),
+            Some(0..source.len())
+        );
     }
 
     /// Build a paragraph whose combined `state.text` is the concatenation of
@@ -6841,7 +6860,7 @@ mod tests {
         };
         assert_eq!(
             loose_list.selected_text(SelectionFormat::Source),
-            "3. loose\n   continuation\n4. four\n"
+            "3. loose\n\n   continuation\n4. four\n"
         );
     }
 
@@ -6887,6 +6906,18 @@ mod tests {
             list.selected_text(SelectionFormat::Source),
             "- one\n  - nested\n- two\n"
         );
+
+        let BlockNode::List { children, .. } = &list else {
+            unreachable!();
+        };
+        let BlockNode::ListItem { children, .. } = &children[0] else {
+            unreachable!();
+        };
+        children[0].clear_selection();
+        assert_eq!(
+            list.selected_text(SelectionFormat::Source),
+            "- - nested\n- two\n"
+        );
     }
 
     #[test]
@@ -6922,12 +6953,16 @@ mod tests {
     fn blockquote_selected_source_prefixes_gt() {
         let quote = BlockNode::Blockquote {
             span: None,
-            children: vec![BlockNode::Paragraph(selected_paragraph("quoted text"))],
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("one")),
+                BlockNode::Paragraph(selected_paragraph("two")),
+            ],
         };
         assert_eq!(
             quote.selected_text(SelectionFormat::Source),
-            "> quoted text\n"
+            "> one\n>\n> two\n"
         );
+        assert_eq!(quote.selected_text(SelectionFormat::Plain), "one\ntwo\n\n");
     }
 
     #[test]
@@ -6954,6 +6989,28 @@ mod tests {
         assert_eq!(
             block.selected_text(SelectionFormat::Source),
             "| Name | Age |\n| :-- | --: |\n| Alice | 30 |\n"
+        );
+    }
+
+    #[test]
+    fn table_selected_source_escapes_pipes_and_skips_rows_outside_the_selection() {
+        let cell = |text: &str| TableCell {
+            children: selected_paragraph(text),
+            width: None,
+        };
+        let block = BlockNode::Table(table_of(
+            vec![
+                vec![cell("Name"), cell("Age")],
+                vec![cell("a|b"), cell("30")],
+                vec![plain_cell("Bob"), plain_cell("41")],
+                vec![cell("Cid"), plain_cell("52")],
+                vec![plain_cell("Dan"), plain_cell("63")],
+            ],
+            vec![],
+        ));
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            "| Name | Age |\n| :-- | :-- |\n| a\\|b | 30 |\n|  |  |\n| Cid |  |\n"
         );
     }
 
@@ -7056,6 +7113,18 @@ mod tests {
             table.to_markdown(),
             "| a \\| b | plain |\n| :-- | :-- |\n| c | **bold** |"
         );
+    }
+
+    #[test]
+    fn table_to_markdown_keeps_nested_marks() {
+        use crate::text::format::markdown;
+
+        let source = "| ***x*** | [`x`](https://u) |\n| :-- | :-- |\n| **a *b* c** | <u>y</u> |";
+        let document = markdown::parse(source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Table(table) = &document.blocks[0] else {
+            panic!("expected a table");
+        };
+        assert_eq!(table.table_data().markdown, source);
     }
 
     #[test]
@@ -7385,6 +7454,7 @@ mod tests {
         let document = ParsedDocument {
             source: source.into(),
             footnotes: None,
+            aligns_across_blocks: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("start")),
                 BlockNode::List {
@@ -7432,6 +7502,7 @@ mod tests {
         let document = ParsedDocument {
             source: source.into(),
             footnotes: None,
+            aligns_across_blocks: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image),
@@ -7454,6 +7525,7 @@ mod tests {
         let document = ParsedDocument {
             source: String::new().into(),
             footnotes: None,
+            aligns_across_blocks: false,
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("before")),
                 BlockNode::Paragraph(image_paragraph("alt", "u")),
@@ -7525,6 +7597,7 @@ mod tests {
         let document = ParsedDocument {
             source: String::new().into(),
             footnotes: None,
+            aligns_across_blocks: false,
             blocks: vec![
                 BlockNode::Heading {
                     level: 1,

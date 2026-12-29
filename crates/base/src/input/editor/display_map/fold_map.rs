@@ -55,8 +55,9 @@ pub(super) struct FoldMap {
     version: usize,
 
     /// Cached wrap_row_count from last rebuild
-    /// Used to detect if WrapMap changed and rebuild is needed
     cached_wrap_row_count: usize,
+
+    projected_wrap_version: usize,
 }
 
 impl FoldMap {
@@ -69,6 +70,7 @@ impl FoldMap {
             folded: Vec::new(),
             needs_rebuild: true,
             cached_wrap_row_count: 0,
+            projected_wrap_version: 0,
             version: 0,
         }
     }
@@ -178,6 +180,26 @@ impl FoldMap {
                 .any(|c| c.start_line == fold.start_line)
         });
         if self.folded.len() != folded {
+            self.needs_rebuild = true;
+            self.version = self.version.wrapping_add(1);
+        }
+        self.update_folded_ends();
+    }
+
+    fn update_folded_ends(&mut self) {
+        let mut changed = false;
+        for fold in &mut self.folded {
+            if let Ok(index) = self
+                .candidates
+                .binary_search_by_key(&fold.start_line, |c| c.start_line)
+                && fold.end_line != self.candidates[index].end_line
+            {
+                fold.end_line = self.candidates[index].end_line;
+                changed = true;
+            }
+        }
+        if changed {
+            self.needs_rebuild = true;
             self.version = self.version.wrapping_add(1);
         }
     }
@@ -187,7 +209,7 @@ impl FoldMap {
     /// Replaces candidates within [edit_start_line, edit_end_line] with `new_candidates`,
     /// keeping candidates outside the edit range intact. A new candidate replaces an
     /// old one with the same start line, so a range that grew past the edit keeps
-    /// its new end.
+    /// its new end, unless its fold would then hide the edited lines, which unfolds it.
     pub(super) fn merge_candidates_for_edit(
         &mut self,
         edit_start_line: usize,
@@ -205,6 +227,15 @@ impl FoldMap {
         new_candidates.sort_by_key(|r| r.start_line);
         new_candidates.dedup_by_key(|r| r.start_line);
         self.candidates = new_candidates;
+        self.update_folded_ends();
+
+        let folded = self.folded.len();
+        self.folded
+            .retain(|fold| fold.start_line >= edit_end_line || fold.end_line <= edit_start_line);
+        if self.folded.len() != folded {
+            self.needs_rebuild = true;
+            self.version = self.version.wrapping_add(1);
+        }
     }
 
     /// Consume matching requests while preserving any folds the user has already made.
@@ -346,13 +377,15 @@ impl FoldMap {
     /// This is the core algorithm that projects wrap rows to display rows.
     pub(super) fn rebuild(&mut self, wrap_map: &WrapMap) {
         let wrap_row_count = wrap_map.wrap_row_count();
+        let wrap_version = wrap_map.wrapper().version();
 
         // Performance optimization: skip rebuild if nothing changed
-        if !self.needs_rebuild && wrap_row_count == self.cached_wrap_row_count {
+        if !self.needs_rebuild && wrap_version == self.projected_wrap_version {
             return;
         }
 
         self.cached_wrap_row_count = wrap_row_count;
+        self.projected_wrap_version = wrap_version;
 
         if self.folded.is_empty() {
             // Fast path: no folds, all wrap rows are visible
@@ -424,7 +457,14 @@ impl FoldMap {
 
 #[cfg(test)]
 mod tests {
+    use std::{rc::Rc, sync::Arc};
+
+    use gpui::{FontWeight, TestAppContext, TestDispatcher, font, px};
+    use ropey::Rope;
+
+    use super::super::{display_map::DisplayMap, text_wrapper::FontSpan};
     use super::*;
+    use crate::text::test_fonts::{MONO, WideMonoTextSystem};
 
     /// The per-row tables the projection used to be stored as: display row to
     /// wrap row, and wrap row to display row.
@@ -499,6 +539,7 @@ mod tests {
             FoldRange::new(1, 3),
             FoldRange::new(6, 8),
         ]);
+        fold_map.set_folded(1, true);
         // An edit on line 4 extended the range starting on line 1; the one on
         // line 0 encloses it and is extracted again unchanged.
         fold_map.merge_candidates_for_edit(4, 4, vec![FoldRange::new(0, 9), FoldRange::new(1, 4)]);
@@ -510,5 +551,39 @@ mod tests {
                 FoldRange::new(6, 8),
             ]
         );
+        assert_eq!(fold_map.folded_ranges(), &[FoldRange::new(1, 4)]);
+    }
+
+    #[test]
+    fn folds_hide_their_lines_after_candidates_or_wrapped_rows_move() {
+        let fonts = Arc::new(WideMonoTextSystem);
+        let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts);
+        cx.update(|cx| {
+            let bold = |range| -> Rc<[FontSpan]> {
+                Rc::from([FontSpan {
+                    range,
+                    weight: Some(FontWeight::BOLD),
+                    style: None,
+                }])
+            };
+            let hidden = |map: &DisplayMap| {
+                (0..map.buffer_line_count())
+                    .filter(|line| map.is_buffer_line_hidden(*line))
+                    .collect::<Vec<_>>()
+            };
+            let mut map = DisplayMap::new(font(MONO), px(10.), Some(px(45.)));
+            map.set_text(&Rope::from("aaaa\nb\nc\nd\ne\nf\ng\naaaa"), cx);
+            map.set_fold_candidates(vec![FoldRange::new(2, 6)]);
+            map.set_folded(2, true);
+            assert_eq!(hidden(&map), [3, 4, 5]);
+            map.set_fold_candidates(vec![FoldRange::new(2, 5)]);
+            assert_eq!(hidden(&map), [3, 4]);
+
+            for span in [0..4, 17..21] {
+                map.set_font_spans(bold(span), cx);
+                assert_eq!(map.wrap_row_count(), 9);
+                assert_eq!(hidden(&map), [3, 4]);
+            }
+        });
     }
 }

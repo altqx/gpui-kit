@@ -242,6 +242,20 @@ fn hints_move_the_text_after_them_and_the_caret_steps_over_them(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn removing_the_provider_removes_its_hints(cx: &mut TestAppContext) {
+    let plain = Fixture::new(cx, TEXT, Vec::new(), false).caret_xs(cx);
+    let fixture = Fixture::new(cx, TEXT, hints(), false);
+    fixture.state.update(cx, |state, cx| {
+        state.lsp_mut().inlay_hint_provider = None;
+        cx.notify();
+    });
+    fixture.settle(cx);
+    for (offset, (x, plain)) in fixture.caret_xs(cx).into_iter().zip(plain).enumerate() {
+        assert_close(x, plain, &format!("offset {offset}"));
+    }
+}
+
+#[gpui_kit::test]
 fn selecting_across_hints_selects_and_copies_only_the_text(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, TEXT, hints(), false);
     fixture.select(TYPE_HINT - 1..TYPE_HINT - 1, cx);

@@ -28,7 +28,7 @@ use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ElementId, HighlightStyle, Hsla, ImageSource,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point, SharedString,
-    SharedUri, TextLayout, Window, WrappedLineLayout, div, point, px,
+    SharedUri, TextAlign, TextLayout, Window, WrappedLineLayout, div, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -38,6 +38,7 @@ use super::{
     document::{NodeRenderOptions, PrevBlock, flow_position},
     editor_seam::{self, EditorSink},
     format::markdown,
+    inline::line_row_extent,
     markdown_ext::MarkdownExtensions,
     node::NodeContext,
 };
@@ -301,10 +302,10 @@ struct Collector {
 }
 
 impl EditorSink for Collector {
-    fn report(&self, key: u64, layout: &TextLayout) {
+    fn report(&self, key: u64, layout: &TextLayout, align: TextAlign) {
         self.pieces
             .borrow_mut()
-            .insert(key, vec![Piece::Whole(LayoutSnapshot::new(layout))]);
+            .insert(key, vec![Piece::Whole(LayoutSnapshot::new(layout, align))]);
     }
 
     fn begin_pieces(&self, key: u64) {
@@ -318,7 +319,7 @@ impl EditorSink for Collector {
             .or_default()
             .push(Piece::Text {
                 start,
-                layout: LayoutSnapshot::new(layout),
+                layout: LayoutSnapshot::new(layout, TextAlign::Left),
             });
     }
 
@@ -349,13 +350,15 @@ struct LayoutSnapshot {
     bounds: Bounds<Pixels>,
     len: usize,
     line_height: Pixels,
+    align: TextAlign,
     text: SharedString,
     lines: Vec<Arc<WrappedLineLayout>>,
 }
 
 impl LayoutSnapshot {
-    fn new(layout: &TextLayout) -> Self {
+    fn new(layout: &TextLayout, align: TextAlign) -> Self {
         Self {
+            align,
             bounds: layout.bounds(),
             len: layout.len(),
             line_height: layout.line_height(),
@@ -382,9 +385,10 @@ impl LayoutSnapshot {
         let mut start = 0;
         for line in &self.lines {
             if index <= start + line.len() {
-                return line
-                    .position_for_index(index - start, self.line_height)
-                    .map(|p| origin + p);
+                let mut position = line.position_for_index(index - start, self.line_height)?;
+                let row = (position.y / self.line_height).round() as usize;
+                position.x += line_row_extent(line, row, self.align, self.bounds.size.width).0;
+                return Some(origin + position);
             }
             start += line.len() + 1;
             origin.y += line.size(self.line_height).height;
@@ -399,6 +403,9 @@ impl PaintedLines for LayoutSnapshot {
     }
     fn line_height(&self) -> Pixels {
         self.line_height
+    }
+    fn align(&self) -> TextAlign {
+        self.align
     }
     fn text_len(&self) -> usize {
         self.len
@@ -1394,7 +1401,7 @@ mod tests {
     }
 
     impl EditorSink for Recorder {
-        fn report(&self, _: u64, _: &TextLayout) {}
+        fn report(&self, _: u64, _: &TextLayout, _: TextAlign) {}
         fn begin_pieces(&self, _: u64) {}
         fn report_text_piece(&self, _: u64, _: usize, _: &TextLayout) {}
         fn report_box_piece(&self, _: u64, _: Range<usize>, _: Bounds<Pixels>) {}

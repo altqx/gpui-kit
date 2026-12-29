@@ -54,6 +54,18 @@ impl TabSize {
         }
         count
     }
+
+    fn outdent_len(&self, line: &RopeSlice) -> usize {
+        let mut len = 0;
+        for ch in line.chars().take(self.tab_size.max(1)) {
+            match ch {
+                '\t' => return len + 1,
+                ' ' => len += 1,
+                _ => break,
+            }
+        }
+        len
+    }
 }
 
 impl LayoutMode {
@@ -168,11 +180,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let mut normal = PathBuilder::stroke(px(1.));
         let mut active = PathBuilder::stroke(px(1.));
         let mut has_active = false;
-        let mut offset_y = last_layout.visible_top;
-        for (ix, (row, line_layout)) in guides.iter().zip(last_layout.lines.iter()).enumerate() {
-            let (spacer_above, spacer_below) = last_layout.spacers(ix);
-            offset_y += spacer_above;
-            let height = line_layout.wrapped_lines.len().max(1) * line_height;
+        for (row, (offset_y, height)) in guides.iter().zip(last_layout.row_extents()) {
+            let height = height.max(line_height);
             for level in 0..row.count {
                 let x = last_layout.text_origin_x + indent_width * level as f32;
                 let builder = if row.active == Some(level) {
@@ -184,7 +193,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 builder.move_to(point(x, offset_y));
                 builder.line_to(point(x, offset_y + height));
             }
-            offset_y += height + spacer_below;
         }
 
         normal.translate(bounds.origin);
@@ -356,6 +364,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut rows: Vec<usize> = rows.into_iter().collect();
         rows.sort_unstable();
 
+        let tab_size = self.mode.tab_size();
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for row in rows {
             let line_start = self.text.line_start_offset(row);
@@ -364,18 +373,21 @@ impl<M: InputModeKind> InputBaseState<M> {
                     edits.push((line_start..line_start, tab_indent.to_string()));
                 }
                 IndentDirection::Outdent => {
-                    if self
-                        .text
-                        .slice(line_start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        edits.push((line_start..line_start + tab_len, String::new()));
+                    let len = tab_size.outdent_len(&self.text.slice_line(row));
+                    if len > 0 {
+                        edits.push((line_start..line_start + len, String::new()));
                     }
                 }
             }
         }
+
+        let removed_through: Vec<usize> = edits
+            .iter()
+            .scan(0, |removed, (range, _)| {
+                *removed += range.len();
+                Some(*removed)
+            })
+            .collect();
 
         // Map both endpoints through every earlier edit, including edits belonging
         // to other cursors. A point inside removed indentation stays on its line.
@@ -388,7 +400,10 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let partial = edits
                     .get(preceding)
                     .map_or(0, |(range, _)| offset.saturating_sub(range.start));
-                offset - preceding * tab_len - partial
+                let removed = preceding
+                    .checked_sub(1)
+                    .map_or(0, |last| removed_through[last]);
+                offset - removed - partial
             }
         };
         let new_selections = self
@@ -413,7 +428,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         direction: IndentDirection,
         tab_len: usize,
     ) -> (Vec<(std::ops::Range<usize>, String)>, Vec<CursorSelection>) {
-        let tab_indent = self.mode.tab_size().to_string();
+        let tab_size = self.mode.tab_size();
+        let tab_indent = tab_size.to_string();
 
         // The edit range for each cursor: an insertion point for indent, the
         // removed range for a removable outdent.
@@ -425,14 +441,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 IndentDirection::Outdent => {
                     let row = self.text.offset_to_point(cursor).row;
                     let start = self.text.line_start_offset(row);
-                    if self
-                        .text
-                        .slice(start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        ranges.push(start..start + tab_len);
+                    let len = tab_size.outdent_len(&self.text.slice_line(row));
+                    if len > 0 {
+                        ranges.push(start..start + len);
                     }
                 }
             }

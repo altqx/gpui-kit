@@ -185,7 +185,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                     self.resolve_mouse_position(event.start_position);
                 self.selections.remove_all_but_active();
                 self.set_cursor_to(offset);
-                self.select_word(offset, window, cx);
+                let character = self.character_at(event.start_position).unwrap_or(offset);
+                self.select_word(character, window, cx);
                 let pressed_word = !self.active_selection().is_empty()
                     && !self.selected_text().chars().all(char::is_whitespace);
                 if !pressed_word {

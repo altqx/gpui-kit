@@ -102,7 +102,7 @@ impl Size {
             Size::Small => Size::XSmall,
             Size::Medium => Size::Small,
             Size::Large => Size::Medium,
-            Size::Size(val) => Size::Size(*val * 0.2),
+            Size::Size(val) => Size::Size(*val * 0.8),
         }
     }
 

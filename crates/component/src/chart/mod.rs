@@ -188,7 +188,7 @@ impl ValueExtent {
 /// the top `padding`.
 ///
 /// A pinned `domain` maps its ends onto that range; otherwise the scale fits
-/// `values` from zero.
+/// `values` from zero, up to one when they are all zero.
 pub(crate) fn point_value_scale<Y>(
     values: impl IntoIterator<Item = Y>,
     domain: Option<(Y, Y)>,
@@ -200,7 +200,13 @@ where
 {
     let domain: Vec<Y> = match domain {
         Some((min, max)) => vec![min, max],
-        None => values.into_iter().chain(Some(Y::zero())).collect(),
+        None => {
+            let mut values: Vec<Y> = values.into_iter().chain(Some(Y::zero())).collect();
+            if values.iter().all(|v| v.is_zero()) {
+                values.push(Y::one());
+            }
+            values
+        }
     };
     let (lo, hi) = domain
         .iter()
@@ -617,7 +623,7 @@ where
         .collect()
 }
 
-/// Build axis labels for band-based scales (`BarChart`, `CandlestickChart`).
+/// Build axis labels for band-based scales (`CandlestickChart`).
 ///
 /// Band scales place items in evenly sized bands. The returned `tick`
 /// coordinate is the centre of each band along the band axis; the caller
@@ -649,17 +655,102 @@ where
         .collect()
 }
 
+pub(crate) fn band_datum<T, X>(
+    data: &[T],
+    x_fn: &dyn Fn(&T) -> X,
+    x_scale: &ScaleBand<X>,
+    band_index: usize,
+) -> Option<(usize, f32)>
+where
+    X: Eq + Hash,
+{
+    data.iter()
+        .enumerate()
+        .skip(band_index)
+        .find_map(|(index, d)| {
+            let tick = x_scale.tick(&x_fn(d))?;
+            (x_scale.nearest_index(tick) == band_index).then_some((index, tick))
+        })
+}
+
+pub(crate) struct SeriesValues<P> {
+    values: Vec<Option<P>>,
+    series_count: usize,
+    set_since_last_series: usize,
+}
+
+impl<P> Default for SeriesValues<P> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            series_count: 0,
+            set_since_last_series: 0,
+        }
+    }
+}
+
+impl<P> std::ops::Deref for SeriesValues<P> {
+    type Target = [Option<P>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+impl<P> SeriesValues<P> {
+    pub(crate) fn set(&mut self, series_count: usize, value: P) {
+        let Some(last) = series_count.checked_sub(1) else {
+            return self.values.push(Some(value));
+        };
+        if self.values.len() <= last {
+            self.values.resize_with(last + 1, || None);
+        }
+        if self.series_count != series_count {
+            self.series_count = series_count;
+            self.set_since_last_series = 0;
+        }
+        let first_set = series_count - self.set_since_last_series;
+        if self.set_since_last_series == 0 {
+            self.set_since_last_series = 1;
+        } else if first_set > 0 && self.values[first_set - 1].is_none() {
+            self.values[first_set - 1..=last].rotate_left(1);
+            self.set_since_last_series += 1;
+        }
+        self.values[last] = Some(value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
     use gpui::{Hsla, SharedString, TestAppContext, blue, div, green, point, px, red, size};
 
-    use super::TooltipContent;
+    use super::{SeriesValues, TooltipContent};
     use crate::{
         chart::PieChart,
         plot::{Plot, tooltip::Tooltip},
     };
+
+    #[test]
+    fn a_series_property_follows_its_series_or_the_order_of_the_list() {
+        let set = |calls: &[(usize, &'static str)]| {
+            let mut values = SeriesValues::default();
+            for (series_count, value) in calls {
+                values.set(*series_count, *value);
+            }
+            values.to_vec()
+        };
+
+        assert_eq!(set(&[(2, "b"), (3, "c")]), [None, Some("b"), Some("c")]);
+        let listed = [(3, "a"), (3, "b"), (3, "c"), (3, "d")];
+        assert_eq!(set(&listed[..3]), [Some("a"), Some("b"), Some("c")]);
+        assert_eq!(set(&listed), [Some("a"), Some("b"), Some("d")]);
+        assert_eq!(
+            set(&[(2, "red"), (3, "green"), (3, "blue")]),
+            [None, Some("red"), Some("blue")]
+        );
+    }
 
     fn chart() -> PieChart<f32> {
         PieChart::new([1., 2.])
@@ -825,6 +916,30 @@ mod tests {
         let (_, extent) = point_value_scale([0.], Some((100., 200.)), 100., (0., 0.));
         assert_eq!(extent.value_at(0.), 200.);
         assert_eq!(extent.position_of(150.), Some(50.));
+    }
+
+    #[test]
+    fn a_repeated_band_value_does_not_shift_later_bands() {
+        use super::band_datum;
+        use crate::plot::scale::ScaleBand;
+
+        let data = ["Mon", "Mon", "Tue"];
+        let scale = ScaleBand::new(data, [0., 90.]).band_count(3);
+        let datum = |band| band_datum(&data, &|d: &&'static str| *d, &scale, band);
+
+        assert_eq!(datum(0), Some((0, 0.)));
+        assert_eq!(datum(1), Some((2, 30.)));
+        assert_eq!(datum(2), None);
+    }
+
+    #[test]
+    fn an_all_zero_series_sits_on_the_baseline() {
+        use super::point_value_scale;
+        use crate::plot::scale::Scale as _;
+
+        let (scale, extent) = point_value_scale([0., 0.], None, 110., (10., 0.));
+        assert_eq!(scale.tick(&0.), Some(110.));
+        assert_eq!(extent.position_of(0.), Some(110.));
     }
 
     /// Unset, the tooltip reads the chart's own title and the raw number;

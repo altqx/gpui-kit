@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{HighlightStyle, SharedString, Task};
+use gpui::{AsyncApp, HighlightStyle, SharedString, Task, WeakEntity};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
     InputHighlighterFactory, RopeExt as _,
@@ -19,7 +19,7 @@ use tree_sitter::{InputEdit, ParseOptions, Point};
 
 use super::{
     LanguageRegistry, SyntaxHighlighter,
-    highlighter::{INJECTION_PARSE_TIMEOUT, collect_changed_ranges, parse_input_bytes},
+    highlighter::{BACKGROUND_INJECTION_PARSE_TIMEOUT, collect_changed_ranges, parse_input_bytes},
 };
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
@@ -50,6 +50,7 @@ struct TreeSitterInputHighlighter {
     /// parse that misses the budget is restored as the empty placeholder
     /// tree, so keying "first parse" off `tree()` would miss it.
     parsed: Rc<Cell<bool>>,
+    editor: Option<(WeakEntity<EditorState>, AsyncApp)>,
 }
 
 impl TreeSitterInputHighlighter {
@@ -58,6 +59,7 @@ impl TreeSitterInputHighlighter {
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
             parsed: Rc::new(Cell::new(false)),
+            editor: None,
         }
     }
 
@@ -84,6 +86,7 @@ impl TreeSitterInputHighlighter {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
+        self.editor = Some((cx.weak_entity(), cx.to_async()));
         if completed {
             self.parse_task.borrow_mut().take();
             self.parsed.set(true);
@@ -156,7 +159,7 @@ impl TreeSitterInputHighlighter {
                         .map(|old| collect_changed_ranges(old, &tree))
                         .unwrap_or_default();
                     // `cancel` only reaches the host parse, so each injection layer
-                    // keeps its fixed budget here, as before.
+                    // is bounded by a budget.
                     // The query is unbounded here: off the main thread it runs to
                     // completion.
                     let injections = injection_data
@@ -166,7 +169,7 @@ impl TreeSitterInputHighlighter {
                                 &tree,
                                 &text,
                                 &host_changed_ranges,
-                                Some(INJECTION_PARSE_TIMEOUT),
+                                Some(BACKGROUND_INJECTION_PARSE_TIMEOUT),
                                 None,
                             )
                         })
@@ -222,11 +225,12 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         let timeout = self.parse_timeout();
         let completed = {
             let mut highlighter = self.inner.borrow_mut();
+            let is_parsing = self.parse_task.borrow().is_some() && highlighter.text().eq(text);
             if text.len() > SYNC_PARSE_MAX_BYTES {
                 highlighter.edit_tree(edit, text);
                 false
             } else {
-                highlighter.update(edit, text, timeout)
+                highlighter.update(edit, text, timeout) && !is_parsing
             }
         };
         self.finish_update(completed, text, folding, window, cx);
@@ -266,8 +270,20 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         range: &Range<usize>,
         resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        self.inner.borrow().styles(range, resolver)
+        let inner = self.inner.borrow();
+        let styles = inner.styles(range, resolver);
+        if inner.has_deferred_injections(range)
+            && let Some((editor, cx)) = &self.editor
+        {
+            let editor = editor.clone();
+            cx.spawn(async move |cx| {
+                _ = editor.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        styles
     }
+
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
         self.inner
             .borrow()
@@ -584,6 +600,69 @@ mod tests {
                 "the background parse landed without the debounce"
             );
         }
+    }
+
+    #[cfg(feature = "tree-sitter-languages")]
+    #[gpui::test]
+    fn injections_past_the_foreground_budgets_still_reach_the_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        use crate::highlighter::HighlightTheme;
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| cx.new(|cx| EditorState::new(window, cx)));
+        let theme = HighlightTheme::default_dark();
+        let mut highlight = |source: &str| {
+            let mut adapter = TreeSitterInputHighlighter::new("markdown");
+            let rope = Rope::from_str(source);
+            cx.update(|window, cx| {
+                state.update(cx, |_, cx| {
+                    adapter.update(None, &rope, false, window, cx);
+                });
+            });
+            cx.cx.run_until_parked();
+
+            let notified = Rc::new(Cell::new(true));
+            let _observation = cx.update(|_, cx| {
+                let notified = notified.clone();
+                cx.observe(&state, move |_, _| notified.set(true))
+            });
+            let mut styles = Vec::new();
+            while notified.replace(false) {
+                styles = adapter.styles(&(0..source.len()), theme.as_ref());
+                cx.cx.run_until_parked();
+            }
+            styles
+        };
+        let style_at = |styles: &[(Range<usize>, HighlightStyle)], offset: usize| {
+            styles
+                .iter()
+                .find(|(range, _)| range.contains(&offset))
+                .map(|(_, style)| *style)
+                .unwrap()
+        };
+
+        let paragraph = "Some *text* with `code` and a [link](https://example.com).\n\n";
+        let inline = paragraph.repeat(3000);
+        let styles = highlight(&inline);
+        let emphasis = inline.find("text").unwrap();
+        assert_eq!(
+            style_at(&styles, emphasis).font_style,
+            Some(gpui::FontStyle::Italic)
+        );
+
+        let fences = (0..800)
+            .map(|i| format!("```rust\nfn function_{i}() {{}}\n```\n"))
+            .collect::<String>();
+        let styles = highlight(&fences);
+        let keyword = fences.rfind("fn function_").unwrap();
+        assert_eq!(
+            style_at(&styles, keyword).color,
+            theme.style("keyword").and_then(|style| style.color)
+        );
     }
 
     #[cfg(feature = "tree-sitter-rust")]

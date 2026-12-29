@@ -146,6 +146,7 @@ impl RenderOnce for ProgressCircle {
         let value = self.value;
         let loading = self.loading;
         let accessibility_label = self.accessibility_label;
+        let reduce_motion = cx.reduce_motion();
         let animated_value = transition(
             (self.id.clone(), "value"),
             value,
@@ -180,7 +181,10 @@ impl RenderOnce for ProgressCircle {
             .refine_style(&self.style)
             .children(self.children)
             .map(|this| {
-                if loading {
+                if loading && reduce_motion {
+                    this.child(Self::render_circle(32.5, 67.5, color))
+                        .into_any_element()
+                } else if loading {
                     this.with_animation(
                         "progress-circle-loading",
                         Animation::new(Duration::from_secs(1)).repeat(),

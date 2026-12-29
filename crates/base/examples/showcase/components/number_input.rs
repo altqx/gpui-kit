@@ -8,7 +8,7 @@ use super::super::BaseShowcase;
 
 impl BaseShowcase {
     pub(in super::super) fn number_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let valid = self.input.read(cx).value().parse::<f64>().is_ok();
+        let valid = self.number_input.read(cx).value().parse::<f64>().is_ok();
 
         fn render_btn(this: Button, icon: AnyElement) -> Button {
             this.w(px(24.))
@@ -65,7 +65,7 @@ impl BaseShowcase {
             .text_xs()
             .child(div().text_xs().child("Quantity"))
             .child(
-                NumberInput::new(&self.input)
+                NumberInput::new(&self.number_input)
                     .controls_right()
                     .w_full()
                     .h_7()
@@ -77,7 +77,7 @@ impl BaseShowcase {
                     } else {
                         super::example_rgb(0x737373)
                     })
-                    .input(div().w_full().px_2().child(self.input.clone()))
+                    .input(div().w_full().px_2().child(self.number_input.clone()))
                     .decrement_button(|button| render_btn(button, minus_icon()))
                     .increment_button(|button| render_btn(button, plus_icon())),
             )

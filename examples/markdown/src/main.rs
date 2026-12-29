@@ -1383,6 +1383,7 @@ impl Example {
             directories: true,
             multiple: false,
             prompt: Some("Select a Markdown file".into()),
+            ..Default::default()
         });
 
         let input_state = self.input_state.clone();

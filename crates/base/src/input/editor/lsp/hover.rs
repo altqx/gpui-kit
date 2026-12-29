@@ -184,19 +184,23 @@ impl InputBaseState<EditorMode> {
             // Repaint only when the definition underline goes away; the hover
             // and definition results notify when they arrive.
             if !self.extras.hover_definition.is_empty() {
-                self.extras.hover_definition.clear();
                 cx.notify();
             }
+            self.extras.hover_definition.clear();
             self.handle_hover_popover(offset, window, cx);
         }
+    }
+
+    pub(crate) fn invalidate_hover_lookups(&mut self) {
+        self.extras.hover_definition.clear();
+        self.extras.lsp._hover_task = Task::ready(Ok(()));
     }
 
     pub fn clear_hover_state(&mut self, cx: &mut Context<Self>) {
         let changed =
             !self.extras.hover_definition.is_empty() || self.extras.hover_popover.is_some();
-        self.extras.hover_definition.clear();
+        self.invalidate_hover_lookups();
         self.extras.hover_popover = None;
-        self.extras.lsp._hover_task = Task::ready(Ok(()));
         self.extras.lsp._show_hover_task = Task::ready(Ok(()));
         if changed {
             cx.notify();

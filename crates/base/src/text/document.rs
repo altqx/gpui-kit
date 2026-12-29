@@ -4,6 +4,7 @@ use gpui::{
 
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::{Range, RangeInclusive},
     sync::Arc,
 };
@@ -25,13 +26,13 @@ pub(crate) struct ParsedDocument {
     /// defines one is numbered and paired as a whole, so text appended to it
     /// is parsed together with the rest rather than from the last block.
     pub(crate) footnotes: Option<Arc<HashMap<SharedString, Span>>>,
+    pub(crate) aligns_across_blocks: bool,
 }
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct NodeRenderOptions {
     pub(crate) ix: usize,
     pub(crate) in_list: bool,
-    pub(crate) todo: bool,
     pub(crate) ordered: bool,
     pub(crate) list_start: Option<u32>,
     pub(crate) depth: usize,
@@ -83,14 +84,22 @@ impl NodeRenderOptions {
         self.is_last = is_last;
         self
     }
+
+    pub(crate) fn child(mut self, ix: usize) -> Self {
+        let mut hasher = DefaultHasher::new();
+        (self.ix, ix).hash(&mut hasher);
+        self.ix = hasher.finish() as usize;
+        self
+    }
 }
 
 impl ParsedDocument {
     /// Whether text appended to this document has to be parsed together
     /// with all of it rather than from its last block: its footnotes are
-    /// paired with their references and numbered across the whole source.
+    /// paired with their references and numbered across the whole source, or
+    /// an aligned `<div>` spans several blocks.
     pub(crate) fn parses_whole(&self) -> bool {
-        self.footnotes.is_some()
+        self.footnotes.is_some() || self.aligns_across_blocks
     }
 
     /// The source a footnote link's target was drawn from, for a link to

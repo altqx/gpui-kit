@@ -3,7 +3,7 @@
 //! The platform shapers do not agree on what a `\t` is: DirectWrite gives it
 //! no width at all, CoreText uses its own default stops. Neither knows the
 //! editor's tab size. So a line is shaped as is and its tabs are then widened
-//! to the next tab stop, by moving every glyph after a tab to the right. The
+//! to the next tab stop, by moving the glyphs on its two sides apart. The
 //! caret, hit testing and selection all read glyph positions, so they follow.
 
 use std::sync::Arc;
@@ -23,8 +23,9 @@ pub(crate) fn tab_stop_width(
 
 /// Widens each tab of `line` to end on the next multiple of `stop`.
 ///
-/// Stops are counted from the start of `line`, so a soft-wrapped row starts
-/// its own stops, the same way the wrapper measures it.
+/// Stops are counted from the start of `line`, its right edge in a right-to-left
+/// paragraph, so a soft-wrapped row starts its own stops, the same way the
+/// wrapper measures it.
 pub(crate) fn expand_tabs(line: &mut ShapedLine, stop: Pixels) {
     if let Some(layout) = expanded_layout(line, &line.text, stop) {
         **line = Arc::new(layout);
@@ -49,14 +50,31 @@ fn tab_shifts<'a>(
     text: &'a str,
     stop: Pixels,
 ) -> impl Iterator<Item = (usize, Pixels)> + 'a {
-    let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs).peekable();
+    let from_right = runs_from_right(layout, text);
+    let mut glyphs = layout.runs.iter().flat_map(|run| run.glyphs.iter());
+    let mut next_glyph = move || {
+        if from_right {
+            glyphs.next_back()
+        } else {
+            glyphs.next()
+        }
+    };
+    let mut upcoming = next_glyph();
+    let mut passed_x = layout.width;
     // Tab boundaries increase monotonically. Keep the cursor between lookups
     // instead of restarting LineLayout::x_for_index's scan for every tab.
-    let mut x_for_index = move |index| {
-        while glyphs.peek().is_some_and(|glyph| glyph.index < index) {
-            glyphs.next();
+    let mut width_before = move |index| {
+        while let Some(glyph) = upcoming
+            && glyph.index < index
+        {
+            passed_x = passed_x.min(glyph.position.x);
+            upcoming = next_glyph();
         }
-        glyphs.peek().map_or(layout.width, |glyph| glyph.position.x)
+        if from_right {
+            layout.width - passed_x
+        } else {
+            upcoming.map_or(layout.width, |glyph| glyph.position.x)
+        }
     };
 
     // Keep the cumulative shift in double precision. Rounding it to Pixels
@@ -64,12 +82,22 @@ fn tab_shifts<'a>(
     // tab land on that same stop instead of advancing.
     let stop = f64::from(f32::from(stop));
     text.match_indices('\t').scan(0_f64, move |shift, (ix, _)| {
-        let start = f64::from(f32::from(x_for_index(ix))) + *shift;
-        let end = f64::from(f32::from(x_for_index(ix + 1)));
+        let start = f64::from(f32::from(width_before(ix))) + *shift;
+        let end = f64::from(f32::from(width_before(ix + 1)));
         let next_stop = next_tab_stop(start, stop);
         *shift = next_stop - end;
         Some((ix, px(*shift as f32)))
     })
+}
+
+fn runs_from_right(layout: &LineLayout, text: &str) -> bool {
+    if text.is_ascii() || unicode_bidi::get_base_direction(text) != unicode_bidi::Direction::Rtl {
+        return false;
+    }
+    let leftmost = layout.runs.iter().flat_map(|run| run.glyphs.iter()).next();
+    text.find('\t')
+        .zip(leftmost)
+        .is_some_and(|(tab, glyph)| glyph.index >= tab.max(1))
 }
 
 /// The tab stop that a tab starting at `x` ends on, for stops every `stop` pixels.
@@ -100,11 +128,14 @@ fn expanded_layout(layout: &LineLayout, text: &str, stop: Pixels) -> Option<Line
     let shifts: Vec<_> = tab_shifts(layout, text, stop).collect();
     let shift = shifts.last().map_or(px(0.), |(_, shift)| *shift);
 
-    let shift_after = |index: usize| {
-        let tabs_before = shifts.partition_point(|&(tab, _)| tab < index);
-        tabs_before
-            .checked_sub(1)
-            .map_or(px(0.), |last| shifts[last].1)
+    let shift_through = |tabs: usize| tabs.checked_sub(1).map_or(px(0.), |last| shifts[last].1);
+    let from_right = runs_from_right(layout, text);
+    let offset = |index: usize| {
+        if from_right {
+            shift - shift_through(shifts.partition_point(|&(tab, _)| tab <= index))
+        } else {
+            shift_through(shifts.partition_point(|&(tab, _)| tab < index))
+        }
     };
 
     let runs = layout
@@ -116,10 +147,7 @@ fn expanded_layout(layout: &LineLayout, text: &str, stop: Pixels) -> Option<Line
                 .glyphs
                 .iter()
                 .map(|glyph| ShapedGlyph {
-                    position: gpui::point(
-                        glyph.position.x + shift_after(glyph.index),
-                        glyph.position.y,
-                    ),
+                    position: gpui::point(glyph.position.x + offset(glyph.index), glyph.position.y),
                     ..glyph.clone()
                 })
                 .collect(),
@@ -292,6 +320,30 @@ mod tests {
         assert_eq!(expanded.width, px(160.));
         assert_eq!(expanded_width(&shaped, text, px(40.)), expanded.width);
         assert_eq!(expanded_width(&shaped, text, px(0.)), shaped.width);
+    }
+
+    #[test]
+    fn tabs_in_a_right_to_left_paragraph_stop_from_its_right_edge() {
+        let text = "שלום\tab\tc";
+        let mut shaped = layout(text, 10., 10.);
+        let positions: Vec<_> = shaped.runs[0].glyphs.iter().map(|g| g.position).collect();
+        let glyphs = [12, 11, 9, 10, 8, 6, 4, 2, 0].into_iter().zip(positions);
+        shaped.runs[0].glyphs = glyphs
+            .map(|(index, position)| ShapedGlyph {
+                id: GlyphId(0),
+                position,
+                index,
+                is_emoji: false,
+            })
+            .collect();
+
+        let expanded = expanded_layout(&shaped, text, px(60.)).unwrap();
+        assert_eq!(
+            xs(&expanded),
+            vec![0., 10., 50., 60., 70., 90., 100., 110., 120.]
+        );
+        assert_eq!(expanded.width, px(130.));
+        assert_eq!(expanded_width(&shaped, text, px(60.)), expanded.width);
     }
 
     #[test]

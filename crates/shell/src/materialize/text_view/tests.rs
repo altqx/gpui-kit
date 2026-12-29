@@ -200,6 +200,19 @@ fn document_image_requests_bound_bodies_and_redirects() {
     assert_eq!(requests.lock().unwrap().len(), MAX_REDIRECTS + 1);
 }
 
+#[test]
+fn a_gif_cut_off_before_its_trailer_keeps_its_whole_frames() {
+    let mut bytes = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut bytes)
+        .encode_frames((0..2).map(|_| image::Frame::new(image::RgbaImage::new(1, 1))))
+        .unwrap();
+    assert_eq!(bytes.pop(), Some(0x3B));
+
+    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(&bytes)).unwrap();
+    let frames = animation_frames(decoder.into_frames()).unwrap();
+    assert_eq!(frames.len(), 2);
+}
+
 struct Documents(Vec<Entity<ScriptView>>);
 
 impl Render for Documents {

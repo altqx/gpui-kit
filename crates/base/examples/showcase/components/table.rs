@@ -47,7 +47,7 @@ impl BaseShowcase {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, (name, status, version))| {
-                        TableRow::new(("body-row", ix), ix)
+                        TableRow::new(("body-row", ix), ix + 2)
                             .flex()
                             .border_t_1()
                             .border_color(super::example_rgb(0xe5e7eb))

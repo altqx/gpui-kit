@@ -258,6 +258,7 @@ async fn dictate(
             }
             Message::Result(result) => {
                 let Some(text) = phrase_text(&result) else {
+                    cx.update(|cx| sink.hypothesis("", cx));
                     continue;
                 };
                 let text = joined(separator_due, separator, &text);

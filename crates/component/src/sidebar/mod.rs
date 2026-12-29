@@ -419,8 +419,12 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
             )
             .read(cx)
             .clone();
-        if list_state.item_count() != content_len {
+        let item_count = list_state.item_count();
+        if item_count == 0 {
             list_state.reset(content_len);
+        } else if item_count != content_len {
+            let kept = item_count.min(content_len);
+            list_state.splice(kept..item_count, content_len - kept);
         }
 
         // Determine effective expanded width from user's custom style or default.
@@ -580,6 +584,76 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, Render, ScrollDelta, ScrollEvent, TestAppContext, point, size};
+
+    #[derive(Clone)]
+    struct Block(usize);
+
+    impl Collapsible for Block {
+        fn collapsed(self, _: bool) -> Self {
+            self
+        }
+
+        fn is_collapsed(&self) -> bool {
+            false
+        }
+    }
+
+    impl SidebarItem for Block {
+        fn render(self, _: impl Into<ElementId>, _: &mut Window, _: &mut App) -> impl IntoElement {
+            div()
+                .h(px(100.))
+                .debug_selector(move || format!("block-{}", self.0))
+        }
+    }
+
+    struct SidebarHost {
+        blocks: usize,
+    }
+
+    impl Render for SidebarHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Sidebar::new("sidebar").children((0..self.blocks).map(Block)))
+        }
+    }
+
+    #[gpui::test]
+    fn adding_or_removing_a_group_keeps_the_scroll_position(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, _| SidebarHost { blocks: 0 });
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        host.update(cx, |host, cx| {
+            host.blocks = 20;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("block-0").is_some());
+        for _ in 0..7 {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(100.), px(200.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let scrolled = cx.debug_bounds("block-7").expect("scrolled into view");
+
+        for blocks in [21, 19] {
+            host.update(cx, |host, cx| {
+                host.blocks = blocks;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                cx.debug_bounds("block-7"),
+                Some(scrolled),
+                "{blocks} blocks"
+            );
+        }
+    }
 
     fn layout(
         collapsible: SidebarCollapsible,

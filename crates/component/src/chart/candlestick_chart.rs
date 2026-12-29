@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TooltipContent, build_band_labels, caller_id,
-    labeled_items, reveal_mask,
+    AXIS_GAP, ChartAppear, MAX_BAND_WIDTH, TooltipContent, band_datum, build_band_labels,
+    caller_id, labeled_items, reveal_mask,
 };
 
 #[derive(IntoPlot)]
@@ -497,9 +497,9 @@ where
         }
 
         self.with_x_scale(bounds, |x| {
-            let index = x.nearest_index(position.x.as_f32());
-            let d = self.data.get(index)?;
-            let center = x.tick(&x_fn(d))? + x.band_width() / 2.;
+            let band = x.nearest_index(position.x.as_f32());
+            let (index, tick) = band_datum(&self.data, x_fn.as_ref(), x, band)?;
+            let center = tick + x.band_width() / 2.;
 
             Some(TooltipState::new(
                 index,

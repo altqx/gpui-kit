@@ -140,8 +140,8 @@ impl TextSelector {
         let char = text.char_at(offset)?;
 
         let end = offset + char.len_utf8();
-        let prev_chars = text.chars_at(offset).reversed().take(128);
-        let next_chars = text.chars_at(end).take(128);
+        let prev_chars = text.chars_at(offset).reversed();
+        let next_chars = text.chars_at(end);
         Some(word_range_from_chars(offset, char, prev_chars, next_chars))
     }
 }

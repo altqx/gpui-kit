@@ -304,3 +304,45 @@ fn show_hover_without_a_provider_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(fixture.hover_range(cx), None);
     fixture.assert_editor(TEXT, cx);
 }
+
+#[gpui_kit::test]
+fn a_late_pointer_hover_does_not_open_over_edited_text(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseMoveEvent};
+
+    let fixture = Fixture::new(
+        cx,
+        Some(Docs {
+            deferred: true,
+            ..Default::default()
+        }),
+    );
+    let position = fixture.state.read_with(cx, |state, _| {
+        state
+            .range_to_bounds(&(CARET..CARET + 1))
+            .expect("the word is laid out")
+            .center()
+    });
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(150));
+    fixture.settle(cx);
+    assert_eq!(fixture.provider.requests.borrow().len(), 1);
+
+    fixture.input("x", cx);
+    fixture.provider.respond(0);
+    fixture.settle(cx);
+
+    assert_eq!(fixture.hover_range(cx), None);
+}

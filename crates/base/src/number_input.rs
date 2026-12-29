@@ -279,7 +279,13 @@ impl RenderOnce for NumberInput {
             })
         });
         self.state.update(cx, |state, _| state.ensure_number_mask());
-        let value = self.state.read(cx).value().parse::<f64>().ok();
+        let value = self
+            .state
+            .read(cx)
+            .unmask_value()
+            .trim()
+            .parse::<f64>()
+            .ok();
         // A step button that cannot move the value is disabled, so it does not
         // look pressable at the `min`/`max` bound.
         let (decrement_disabled, increment_disabled) = {

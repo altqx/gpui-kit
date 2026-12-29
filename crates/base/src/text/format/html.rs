@@ -116,8 +116,8 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 
     Ok(ParsedDocument {
         source: source.to_string().into(),
-        footnotes: None,
         blocks: Arc::new(vec![node]),
+        ..Default::default()
     })
 }
 
@@ -610,15 +610,15 @@ fn parse_node(
                 }
             }
             local_name!("img") => {
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
                         tracing::warn!("image node missing src attribute");
                     }
                     return None;
                 };
+
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
 
                 let alt = attr_value(&attrs, local_name!("alt"));
                 let title = attr_value(&attrs, local_name!("title"));
@@ -654,7 +654,9 @@ fn parse_node(
                 Some(BlockNode::List {
                     children,
                     ordered,
-                    start: None,
+                    start: attr_value(attrs, local_name!("start"))
+                        .filter(|_| ordered)
+                        .and_then(|start| start.trim().parse().ok()),
                     span: None,
                 })
             }
@@ -700,12 +702,21 @@ fn parse_node(
                 let mut children = vec![];
                 consume_paragraph(&mut children, paragraph);
 
+                let mut sections = node.children.borrow().clone();
+                sections.sort_by_key(|section| {
+                    matches!(
+                        &section.data,
+                        NodeData::Element { name, .. } if name.local == local_name!("tfoot")
+                    )
+                });
+
                 let mut table = Table::default();
-                for child in node.children.borrow().iter() {
+                for child in sections.iter() {
                     match child.data {
                         NodeData::Element { ref name, .. }
                             if name.local == local_name!("tbody")
-                                || name.local == local_name!("thead") =>
+                                || name.local == local_name!("thead")
+                                || name.local == local_name!("tfoot") =>
                         {
                             for sub_child in child.children.borrow().iter() {
                                 parse_table_row(&mut table, &sub_child);
@@ -814,6 +825,17 @@ fn parse_node(
                             span: None,
                         })
                     }
+                } else if has_block_descendant(node) {
+                    let mut children = vec![];
+                    consume_paragraph(&mut children, paragraph);
+                    parse_paragraph(paragraph, node);
+                    consume_paragraph(&mut children, paragraph);
+                    (!children.is_empty()).then_some(BlockNode::Root {
+                        children,
+                        align: None,
+                        indent: false,
+                        span: None,
+                    })
                 } else {
                     // Others to as Inline
                     parse_paragraph(paragraph, node);
@@ -839,6 +861,15 @@ fn parse_node(
         | NodeData::Comment { .. }
         | NodeData::ProcessingInstruction { .. } => None,
     }
+}
+
+fn has_block_descendant(node: &Node) -> bool {
+    node.children.borrow().iter().any(|child| {
+        matches!(
+            &child.data,
+            NodeData::Element { name, .. } if BLOCK_ELEMENTS.contains(&name.local.trim())
+        ) || has_block_descendant(child)
+    })
 }
 
 /// The language named by a `language-x` or `lang-x` class, on the `<code>`
@@ -954,6 +985,13 @@ mod tests {
         assert_eq!(
             String::from_utf8(cleaned).unwrap(),
             "<p>and <em><code>code</code> <i>italic</i></em> text"
+        );
+
+        let html = "<p>Before <img src=a> <img src=b> after</p>";
+        let cleaned = super::cleanup_html(html);
+        assert_eq!(
+            String::from_utf8(cleaned).unwrap(),
+            "<p>Before <img src=a> <img src=b> after"
         );
     }
 
@@ -1120,7 +1158,7 @@ mod tests {
         assert_eq!(
             node.to_markdown(),
             indoc::indoc! {r#"
-            and *code italic* text
+            and *`code` italic* text
 
             ![Example](https://example.com/image.png "Example Image")
 
@@ -1129,6 +1167,31 @@ mod tests {
             "#}
             .trim()
         );
+    }
+
+    #[test]
+    fn test_no_content_is_lost_or_merged() {
+        let mut cx = NodeContext::default();
+        for (html, markdown) in [
+            (r#"<p>Hello <img alt="x"> there</p>"#, "Hello  there"),
+            (
+                r#"<ol start="5"><li>five</li><li>six</li></ol>"#,
+                "5. five\n6. six",
+            ),
+            (
+                "<table><thead><tr><th>Item</th></tr></thead>\
+                 <tfoot><tr><td>Total</td></tr></tfoot>\
+                 <tbody><tr><td>Pen</td></tr></tbody></table>",
+                "| Item |\n| :-- |\n| Pen |\n| Total |",
+            ),
+            (
+                r#"<a href="u"><p>Title</p></a>Description"#,
+                "[Title](u)\n\nDescription",
+            ),
+        ] {
+            let document = super::parse(html, &mut cx).unwrap();
+            assert_eq!(document.to_markdown(), markdown, "{html}");
+        }
     }
 
     /// The text of the one paragraph `html` parses to.
@@ -1414,6 +1477,7 @@ mod tests {
             ParsedDocument {
                 source: html.to_string().into(),
                 footnotes: None,
+                aligns_across_blocks: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {
@@ -1436,6 +1500,7 @@ mod tests {
             ParsedDocument {
                 source: html.to_string().into(),
                 footnotes: None,
+                aligns_across_blocks: false,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {

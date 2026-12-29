@@ -1,9 +1,8 @@
 use super::*;
-use gpui::{Image, ImageFormat, StyleRefinement, img};
-use std::sync::Arc;
+use gpui::StyleRefinement;
 
-const CHEVRON_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m6 3.5 4.5 4.5L6 12.5" stroke="#171717" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/></svg>"##;
-const CHEVRON_DOWN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m3.5 6 4.5 4.5L12.5 6" stroke="#171717" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/></svg>"##;
+const CHEVRON_RIGHT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/></svg>"#;
+const CHEVRON_DOWN_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m3.5 6 4.5 4.5L12.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/></svg>"#;
 
 impl BaseShowcase {
     pub(in super::super) fn tree(&self) -> impl IntoElement {
@@ -19,17 +18,12 @@ impl BaseShowcase {
             .item(|_, entry, state, _, _| {
                 let depth = entry.depth();
                 let icon = entry.is_folder().then(|| {
-                    let bytes = if entry.is_expanded() {
+                    let svg = if entry.is_expanded() {
                         CHEVRON_DOWN_SVG
                     } else {
                         CHEVRON_RIGHT_SVG
                     };
-                    img(Arc::new(Image::from_bytes(
-                        ImageFormat::Svg,
-                        bytes.to_vec(),
-                    )))
-                    .size_3()
-                    .flex_none()
+                    super::svg_icon(svg, 0x171717).size_3().flex_none()
                 });
                 div()
                     .h_8()

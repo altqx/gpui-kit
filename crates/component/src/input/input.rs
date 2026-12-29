@@ -790,6 +790,7 @@ impl RenderOnce for Input {
             cx,
         );
         state.set_disabled(self.disabled, cx);
+        state.set_tab_index(self.tab_index, cx);
         state.set_dims_disabled(self.dims_disabled, cx);
         state.set_selected_text_color(self.selection_colors.map(|(_, text)| text), cx);
         state.set_readonly(self.readonly, cx);
@@ -1211,6 +1212,37 @@ mod tests {
             assert_eq!(start_text_align(cx), TextAlign::Left);
             LayoutDirection::Rtl.set_global(cx);
             assert_eq!(start_text_align(cx), TextAlign::Right);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_index_orders_the_inputs(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Focusable as _, Render};
+
+        struct Probe {
+            last: gpui::Entity<InputState>,
+            first: gpui::Entity<InputState>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(Input::new(&self.last).tab_index(2))
+                    .child(Input::new(&self.first).tab_index(1))
+            }
+        }
+
+        cx.update(crate::init);
+        let (probe, cx) = cx.add_window_view(|window, cx| Probe {
+            last: cx.new(|cx| InputState::new(window, cx)),
+            first: cx.new(|cx| InputState::new(window, cx)),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            for expected in [probe.read(cx).first.clone(), probe.read(cx).last.clone()] {
+                window.focus_next(cx);
+                assert!(expected.focus_handle(cx).is_focused(window));
+            }
         });
     }
 

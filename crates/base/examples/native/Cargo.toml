@@ -28,4 +28,4 @@ workspace = true
 ignored = ["jiff", "gpui", "gpui-base", "syntect"]
 
 [features]
-gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform", "gpui-kit-native-http/gpui-fast"]
+gpui-fast = ["dep:gpui-fast", "dep:gpui-fast-platform", "gpui-base/gpui-fast", "gpui-kit-native-http/gpui-fast"]

@@ -1,11 +1,12 @@
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, ContentMask, Element, ElementId, Entity, Global,
     GlobalElementId, Hitbox, HitboxBehavior, Img, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, MouseButton, ParentElement, Pixels, Refineable as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point, px,
+    IntoElement, LayoutId, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Refineable as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point, px,
 };
 
 use crate::StyledExt;
@@ -32,7 +33,7 @@ pub(crate) type CodeBlockHighlighterFn =
 #[derive(Clone, Default)]
 pub struct TextViewDefaults {
     style: Option<TextViewStyle>,
-    code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    code_block_highlighter: Option<Arc<dyn Fn() -> Arc<CodeBlockHighlighterFn> + Send + Sync>>,
     inherit_text_color: bool,
 }
 
@@ -57,15 +58,30 @@ impl TextViewDefaults {
 
     /// The syntax highlighter for fenced code blocks, when set.
     pub(crate) fn code_block_highlighter(&self) -> Option<Arc<CodeBlockHighlighterFn>> {
-        self.code_block_highlighter.clone()
+        self.code_block_highlighter
+            .as_ref()
+            .map(|provider| provider())
     }
 
     /// Sets the syntax highlighter used for fenced code blocks.
-    pub fn with_code_block_highlighter<F>(mut self, highlighter: F) -> Self
+    pub fn with_code_block_highlighter<F>(self, highlighter: F) -> Self
     where
         F: Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync + 'static,
     {
-        self.code_block_highlighter = Some(Arc::new(highlighter));
+        let highlighter: Arc<CodeBlockHighlighterFn> = Arc::new(highlighter);
+        self.with_code_block_highlighter_provider(move || highlighter.clone())
+    }
+
+    #[doc(hidden)]
+    pub fn with_code_block_highlighter_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn()
+                -> Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.code_block_highlighter = Some(Arc::new(provider));
         self
     }
 
@@ -234,6 +250,46 @@ pub(super) fn linked_image(
             TextSelection::end(window, cx);
             cx.stop_propagation();
             handle_link_click(&aux_handler, aux_url.clone(), event.clone(), window, cx);
+        })
+}
+
+thread_local! {
+    static PRESSED_LINK: RefCell<Option<(SharedString, MouseDownEvent)>> =
+        const { RefCell::new(None) };
+}
+
+pub(super) fn track_link_press(
+    hitbox: Hitbox,
+    link_at: impl Fn(Point<Pixels>) -> Option<SharedString> + 'static,
+    window: &mut Window,
+) {
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+        if phase.capture() {
+            PRESSED_LINK.set(None);
+        } else if phase.bubble()
+            && hitbox.is_hovered(window)
+            && let Some(url) = link_at(event.position)
+        {
+            PRESSED_LINK.set(Some((url, event.clone())));
+        }
+    });
+}
+
+pub(super) fn link_click(
+    url: &SharedString,
+    link_bounds: Bounds<Pixels>,
+    up: &MouseUpEvent,
+) -> Option<ClickEvent> {
+    PRESSED_LINK
+        .take()
+        .filter(|(pressed, down)| {
+            pressed == url && link_bounds.contains(&down.position) && down.button == up.button
+        })
+        .map(|(_, down)| {
+            ClickEvent::Mouse(MouseClickEvent {
+                down,
+                up: up.clone(),
+            })
         })
 }
 
@@ -799,6 +855,15 @@ fn last_line_bottom_above(spans: &[LineSpan], y: Pixels) -> Option<(Pixels, Pixe
     last
 }
 
+fn straddling_line_top(span: &LineSpan, clip: Pixels) -> Option<Pixels> {
+    if span.line_height <= px(0.) || span.top >= clip || span.bottom <= clip + CLIP_EPSILON {
+        return None;
+    }
+    let whole_lines = ((clip + CLIP_EPSILON - span.top) / span.line_height).floor();
+    let line_top = span.top + span.line_height * whole_lines;
+    (line_top < clip - CLIP_EPSILON).then_some(line_top)
+}
+
 /// Where to clip, given the lines a descendant `Inline` reported. `None` leaves
 /// the clip on the box edge.
 ///
@@ -815,19 +880,12 @@ fn line_safe_clip_bottom(
 ) -> Option<Pixels> {
     let mut clip = box_bottom;
 
-    for span in spans {
-        if span.line_height <= px(0.)
-            || span.top >= box_bottom
-            || span.bottom <= box_bottom + CLIP_EPSILON
-        {
-            continue;
-        }
-        let whole_lines = ((box_bottom - span.top) / span.line_height).floor();
-        let line_top = span.top + span.line_height * whole_lines;
-        // A line starting on the box edge is not straddling it.
-        if line_top < box_bottom - CLIP_EPSILON {
-            clip = clip.min(line_top);
-        }
+    while let Some(line_top) = spans
+        .iter()
+        .filter_map(|span| straddling_line_top(span, clip))
+        .reduce(Pixels::min)
+    {
+        clip = line_top;
     }
 
     let Some((last_line_bottom, line_height)) = last_line_bottom_above(spans, clip) else {
@@ -892,8 +950,12 @@ impl Element for TextView {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
 
+            let state_name = match default_format {
+                TextViewFormat::Markdown => "state",
+                TextViewFormat::Html => "html-state",
+            };
             let state = window.use_keyed_state(
-                SharedString::from(format!("{}/state", self.id)),
+                SharedString::from(format!("{}/{state_name}", self.id)),
                 cx,
                 move |_, cx| {
                     if default_format == TextViewFormat::Markdown {
@@ -970,7 +1032,7 @@ impl Element for TextView {
         let code_block_highlighter = self.code_block_highlighter.clone().or_else(|| {
             defaults
                 .filter(|_| !on_inverted_surface)
-                .and_then(|d| d.code_block_highlighter.clone())
+                .and_then(|d| d.code_block_highlighter())
         });
 
         state.update(cx, |state, cx| {
@@ -1096,34 +1158,23 @@ impl Element for TextView {
         request_layout.element.prepaint(window, cx);
         GlobalState::global(cx).pop_text_view_state();
 
+        let content_bottom = state.read(cx).bounds().bottom();
+        let clipped = max_lines_active && content_bottom > bounds.bottom() + px(1.);
+        if state.read(cx).clamped != clipped {
+            state.update(cx, |state, cx| {
+                state.clamped = clipped;
+                cx.notify();
+            });
+        }
         let mut clip_bottom = None;
-        if max_lines_active {
-            let (line_spans, content_bottom) = {
-                let state = state.read(cx);
-                (
-                    state
-                        .line_spans
-                        .lock()
-                        .map(|spans| spans.clone())
-                        .unwrap_or_default(),
-                    state.bounds().bottom(),
-                )
-            };
-            // The content keeps its natural height inside the capped box, so
-            // this sees everything the box cannot show — including a tall image
-            // that reports no lines of its own.
-            let clipped = content_bottom > bounds.bottom() + px(1.);
-            // Notify on change so observers (e.g. an "expand" button gated on
-            // `is_clamped`) re-render once the flag flips.
-            if state.read(cx).clamped != clipped {
-                state.update(cx, |state, cx| {
-                    state.clamped = clipped;
-                    cx.notify();
-                });
-            }
-            if clipped {
-                clip_bottom = line_safe_clip_bottom(&line_spans, bounds.bottom(), content_bottom);
-            }
+        if clipped {
+            let line_spans = state
+                .read(cx)
+                .line_spans
+                .lock()
+                .map(|spans| spans.clone())
+                .unwrap_or_default();
+            clip_bottom = line_safe_clip_bottom(&line_spans, bounds.bottom(), content_bottom);
         }
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -2483,6 +2534,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn html_tables_in_one_quote_scroll_separately(cx: &mut TestAppContext) {
+        struct QuotedTablesRoot(Entity<TextViewState>);
+
+        impl Render for QuotedTablesRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut table_style = StyleRefinement::default();
+                table_style.overflow.x = Some(Overflow::Scroll);
+                div().w(px(200.)).child(crate::TextSelectionLayer).child(
+                    TextView::new(&self.0).style(TextViewStyle::default().with_table(table_style)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let cell = "word ".repeat(40);
+        let table = format!("> <table><tr><td>{cell}</td><td>{cell}</td></tr></table>");
+        let source = format!("{table}\n>\n{table}");
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            QuotedTablesRoot(cx.new(|cx| TextViewState::markdown(&source, cx)))
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let text_bounds = |cx: &mut VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                root.0.read(cx).selection_adapter.text_bounds()
+            })
+        };
+        let before = text_bounds(cx);
+        assert_eq!(before.len() % 2, 0);
+
+        cx.simulate_event(gpui::ScrollEvent {
+            position: before[0].origin + point(px(5.), px(5.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(-20.), px(0.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let after = text_bounds(cx);
+        assert_ne!(after[0], before[0]);
+        assert_eq!(after.last(), before.last());
+    }
+
+    #[gpui::test]
     fn table_cell_touch_select_all_includes_every_cell(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let (root, cx) = cx.add_window_view(|_, cx| CellSelectionTestRoot {
@@ -3207,7 +3300,7 @@ mod tests {
 
     struct MaxLinesTestRoot {
         text_view: Entity<TextViewState>,
-        max_lines: usize,
+        max_lines: Option<usize>,
     }
 
     impl MaxLinesTestRoot {
@@ -3215,16 +3308,17 @@ mod tests {
             let text_view = cx.new(|cx| TextViewState::markdown(text, cx));
             Self {
                 text_view,
-                max_lines,
+                max_lines: Some(max_lines),
             }
         }
     }
 
     impl Render for MaxLinesTestRoot {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(200.))
-                .child(TextView::new(&self.text_view).max_lines(self.max_lines))
+            div().w(px(200.)).child(
+                TextView::new(&self.text_view)
+                    .when_some(self.max_lines, |view, max_lines| view.max_lines(max_lines)),
+            )
         }
     }
 
@@ -3321,6 +3415,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_clip_cuts_no_line_of_a_neighbouring_cell_with_offset_lines() {
+        use super::line_safe_clip_bottom;
+        use crate::text::state::LineSpan;
+
+        let span = |top, bottom| LineSpan {
+            top: px(top),
+            bottom: px(bottom),
+            line_height: px(26.),
+        };
+        let spans = [span(60., 86.), span(113., 139.), span(100., 152.)];
+
+        assert_eq!(
+            line_safe_clip_bottom(&spans, px(145.), px(400.)),
+            Some(px(86.))
+        );
+    }
+
     /// A clamped view nested the way an application nests one: inside a card,
     /// inside a region that fills a window of a known height. The height an
     /// ancestor hands down must not reach the clamped content and hide the
@@ -3403,6 +3515,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn removing_max_lines_unclamps_the_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (root, cx) =
+            cx.add_window_view(|_, cx| MaxLinesTestRoot::new("first\n\nsecond\n\nthird", 1, cx));
+        let cx: &mut VisualTestContext = cx;
+        assert!(root.read_with(cx, |root, cx| root.text_view.read(cx).is_clamped()));
+
+        root.update(cx, |root, cx| {
+            root.max_lines = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        assert!(!root.read_with(cx, |root, cx| root.text_view.read(cx).is_clamped()));
+    }
+
+    #[gpui::test]
     fn heading_refinement_changes_rendered_heading_geometry(cx: &mut TestAppContext) {
         struct HeadingStyleRoot;
 
@@ -3474,6 +3603,30 @@ mod tests {
         cx.simulate_click(point(px(10.), px(150.)), Modifiers::default());
 
         assert_eq!(cx.opened_url(), None);
+    }
+
+    #[gpui::test]
+    fn max_lines_disables_links_on_a_straddling_line(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            MaxLinesTestRoot::new("first\n\n[straddling](https://example.com)\n\nthird", 2, cx)
+        });
+        let cx: &mut VisualTestContext = cx;
+        let link_top = root.read_with(cx, |root, cx| {
+            root.text_view.read(cx).line_spans.lock().unwrap()[1].top
+        });
+        let on_link = point(px(10.), link_top + px(2.));
+
+        cx.simulate_click(on_link, Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+
+        root.update(cx, |root, cx| {
+            root.max_lines = Some(5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_click(on_link, Modifiers::default());
+        assert_eq!(cx.opened_url(), Some("https://example.com".to_string()));
     }
 
     #[gpui::test]
@@ -3718,6 +3871,16 @@ mod tests {
             shaped_markers(Format::Markdown, nested_starts_at_zero),
             ["1.", "0."]
         );
+
+        assert_eq!(
+            shaped_markers(Format::Markdown, "- [ ] task\n\n  4. nested"),
+            ["D."]
+        );
+        assert_eq!(
+            shaped_markers(Format::Markdown, "1. a\n2.\n3. c"),
+            ["1.", "2.", "3."]
+        );
+        assert_eq!(shaped_markers(Format::Markdown, "3. 4. foo"), ["3.", "D."]);
     }
 
     /// A line with inline code takes `InlineFlow` and a plain line takes the
@@ -4370,6 +4533,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_link_moving_under_a_still_pointer_is_drawn_once_more_with_its_hover_color(
+        cx: &mut TestAppContext,
+    ) {
+        struct Root {
+            view: Entity<TextViewState>,
+            top: Pixels,
+            renders: usize,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().flex().pt(self.top).children((0..2).map(|_| {
+                    div().w(px(150.)).child(
+                        TextView::new(&self.view)
+                            .style(TextViewStyle::default().with_link_hover(gpui::red())),
+                    )
+                }))
+            }
+        }
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            view: cx.new(|cx| TextViewState::markdown("[example](https://example.com)", cx)),
+            top: px(100.),
+            renders: 0,
+        });
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+        };
+        for x in [px(10.), px(160.)] {
+            cx.update(|window, cx| window.simulate_mouse_move(point(x, px(10.)), cx));
+            settle(cx);
+
+            for top in [px(0.), px(100.)] {
+                let before = root.read_with(cx, |root, _| root.renders);
+                root.update(cx, |root, cx| {
+                    root.top = top;
+                    cx.notify();
+                });
+                settle(cx);
+                assert_eq!(root.read_with(cx, |root, _| root.renders), before + 2);
+            }
+        }
+    }
+
+    #[gpui::test]
     fn link_tooltip_follows_the_pointer_and_clears_on_exit(cx: &mut TestAppContext) {
         struct Preview;
         impl Render for Preview {
@@ -4485,6 +4696,59 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
         assert_eq!(cx.opened_url(), Some("https://example.com".to_string()));
+    }
+
+    #[gpui::test]
+    fn a_release_over_a_link_opens_it_only_when_it_was_pressed(cx: &mut TestAppContext) {
+        struct Root {
+            state: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let extensions = crate::text::MarkdownExtensions::default().plugin(
+                    crate::text::markdown_ext::TestInlinePlugin::new("math")
+                        .parse_with(|node, _| {
+                            matches!(node, markdown::mdast::Node::InlineMath(_)).then(|| {
+                                super::super::MarkdownNode::new("math", ()).text("formula")
+                            })
+                        })
+                        .render_with(|_, _, _, _| {
+                            Some(super::super::InlineElement::new(div().child("formula")))
+                        }),
+                );
+                div().w(px(300.)).child(
+                    TextView::new(&self.state)
+                        .markdown_extensions(extensions)
+                        .selectable(false),
+                )
+            }
+        }
+        cx.update(crate::init);
+        for source in ["[example](https://a.b)", "[$x$](https://a.b)"] {
+            let (_, cx) = cx.add_window_view(|_, cx| Root {
+                state: cx.new(|cx| TextViewState::markdown(source, cx)),
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (blank, link) = (point(px(250.), px(200.)), point(px(10.), px(10.)));
+
+            cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+            assert_eq!(cx.opened_url(), None, "{source}");
+        }
+
+        let source = "[one](https://a.b)\n\n[$x$](https://a.b)";
+        let (_, cx) = cx.add_window_view(|_, cx| Root {
+            state: cx.new(|cx| TextViewState::markdown(source, cx)),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (first, second) = (point(px(10.), px(10.)), point(px(10.), px(50.)));
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(second, MouseButton::Left, Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(second, Modifiers::default());
+        assert_eq!(cx.opened_url(), Some("https://a.b".to_string()));
     }
 
     #[gpui::test]

@@ -1542,8 +1542,8 @@ pub(crate) struct LineLayout {
     len: usize,
     /// The soft wrapped lines of this line (Include the first line).
     pub(crate) wrapped_lines: SmallVec<[InputLine; 1]>,
-    /// Extra left offset applied to continuation wrapped lines, used to reserve the first line's
-    /// indentation when [`WrappingIndent::Same`] is used.
+    /// Extra offset of continuation wrapped lines from the edge they start at, used to reserve
+    /// the first line's indentation when [`WrappingIndent::Same`] is used.
     pub(crate) wrap_indent: Pixels,
     pub(crate) longest_width: Pixels,
     /// The edge this line's rows are aligned to.
@@ -1576,7 +1576,7 @@ impl LineLayout {
         self
     }
 
-    /// Set the left offset reserved for continuation wrapped lines.
+    /// Set the offset reserved for continuation wrapped lines.
     pub(crate) fn wrap_indent(mut self, wrap_indent: Pixels) -> Self {
         self.wrap_indent = wrap_indent;
         self
@@ -1619,12 +1619,11 @@ impl LineLayout {
             .wrapped_lines
             .get(line_index)
             .map_or(px(0.), |line| line.width);
-        indent
-            + match self.align {
-                TextAlign::Left => px(0.),
-                TextAlign::Center => (content_width - width).half().max(px(0.)),
-                TextAlign::Right => (content_width - width).max(px(0.)),
-            }
+        match self.align {
+            TextAlign::Left => indent,
+            TextAlign::Center => indent + (content_width - width).half().max(px(0.)),
+            TextAlign::Right => (content_width - indent - width).max(px(0.)),
+        }
     }
 
     pub(crate) fn lines(mut self, wrapped_lines: SmallVec<[ShapedLine; 1]>) -> Self {
@@ -1822,7 +1821,8 @@ impl LineLayout {
     /// distance is reported here in whole spaces, letting a columnar selection keep its
     /// width over a short row. Only the final visual line of a wrapped layout has that
     /// trailing space; a continuation line ends at a wrap boundary, where the next glyph
-    /// merely lives on the following row.
+    /// merely lives on the following row. Past the right edge, right-to-left text starts
+    /// instead of ending, so there are no such columns there.
     ///
     /// The `pos` is relative to the top-left corner of this line layout, start from (0, 0).
     pub(crate) fn columns_past_line_end(
@@ -1838,8 +1838,9 @@ impl LineLayout {
             return 0;
         }
 
-        let past_end = x - self.wrapped_lines[i].width;
-        if past_end <= px(0.) {
+        let line = &self.wrapped_lines[i];
+        let past_end = x - line.width;
+        if past_end <= px(0.) || line.closest_index_for_x(x) != line.len {
             return 0;
         }
 

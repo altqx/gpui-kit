@@ -149,7 +149,7 @@ impl Styled for Sheet {
 }
 
 impl RenderOnce for Sheet {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let placement = self.placement;
         let selection_scope = self.selection_scope;
         let close_focus = self.focus_handle.clone();
@@ -170,17 +170,11 @@ impl RenderOnce for Sheet {
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
         let mut paddings = Edges::all(px(16.));
-        if let Some(pl) = self.style.padding.left {
+        if let Some(pl) = self.style.padding.left.take() {
             paddings.left = pl.to_pixels(base_size, rem_size);
         }
-        if let Some(pr) = self.style.padding.right {
+        if let Some(pr) = self.style.padding.right.take() {
             paddings.right = pr.to_pixels(base_size, rem_size);
-        }
-        if let Some(pt) = self.style.padding.top {
-            paddings.top = pt.to_pixels(base_size, rem_size);
-        }
-        if let Some(pb) = self.style.padding.bottom {
-            paddings.bottom = pb.to_pixels(base_size, rem_size);
         }
 
         // Only a shown overlay is modal: without one, presses on the app
@@ -254,8 +248,8 @@ impl RenderOnce for Sheet {
                     v_flex()
                         .size_full()
                         .overflow_y_scrollbar()
-                        .ps(paddings.left, cx)
-                        .pe(paddings.right, cx)
+                        .pl(paddings.left)
+                        .pr(paddings.right)
                         .children(self.children),
                 ),
             )

@@ -335,14 +335,7 @@ impl InputBaseState<EditorMode> {
         };
 
         let offset = self.cursor();
-        let word_len: usize = self
-            .text
-            .chars_at(offset)
-            .reversed()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
-            .map(char::len_utf8)
-            .sum();
-        let start_offset = offset - word_len;
+        let start_offset = self.word_prefix_start(offset);
         let query = self.text.slice(start_offset..offset).to_string();
 
         self.hide_context_menu(cx);
@@ -360,6 +353,17 @@ impl InputBaseState<EditorMode> {
             window,
             cx,
         );
+    }
+
+    pub(super) fn word_prefix_start(&self, offset: usize) -> usize {
+        let word_len: usize = self
+            .text
+            .chars_at(offset)
+            .reversed()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .map(char::len_utf8)
+            .sum();
+        offset - word_len
     }
 
     /// Record the word a menu is for and ask `provider` about the caret.

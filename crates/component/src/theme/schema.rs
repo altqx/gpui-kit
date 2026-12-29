@@ -370,7 +370,7 @@ pub struct ThemeConfigColors {
     /// Text color for GroupBox.
     #[serde(rename = "group_box.foreground")]
     pub group_box_foreground: Option<SharedString>,
-    /// Title text color for GroupBox.
+    /// Title text color for GroupBox, fallback to `muted_foreground`.
     #[serde(rename = "group_box.title.foreground")]
     pub group_box_title_foreground: Option<SharedString>,
     /// Input caret color (Blinking cursor).
@@ -934,6 +934,10 @@ impl ThemeColor {
                 )
         );
         apply_color!(group_box_foreground, fallback = self.foreground);
+        self.group_box_title_foreground = colors
+            .group_box_title_foreground
+            .as_deref()
+            .and_then(|color| try_parse_color(color).ok());
         apply_color!(caret, fallback = self.primary);
         apply_color!(chart_1, fallback = self.blue.lighten(0.4));
         apply_color!(chart_2, fallback = self.blue.lighten(0.2));
@@ -1132,6 +1136,7 @@ impl Theme {
 
         self.tokens = self.colors.apply_config(&config, &default_colors);
         self.mode = config.mode;
+        self.applied_config = Some(config.clone());
     }
 }
 
@@ -1264,6 +1269,20 @@ mod tests {
 
         theme.apply_config(&std::rc::Rc::new(ThemeConfig::default()));
         assert_eq!(theme.chart_grid, theme.border.opacity(0.6));
+    }
+
+    #[test]
+    fn test_apply_config_reads_the_group_box_title_color() {
+        let mut theme = Theme::default();
+        let mut apply = |colors: serde_json::Value| {
+            let config = serde_json::json!({ "name": "T", "mode": "light", "colors": colors });
+            theme.apply_config(&std::rc::Rc::new(serde_json::from_value(config).unwrap()));
+            theme.group_box_title_foreground
+        };
+
+        let title = apply(serde_json::json!({ "group_box.title.foreground": "#112233" }));
+        assert_eq!(title, try_parse_color("#112233").ok());
+        assert_eq!(apply(serde_json::json!({})), None);
     }
 
     #[test]

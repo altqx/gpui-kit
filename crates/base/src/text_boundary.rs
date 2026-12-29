@@ -1,9 +1,10 @@
 use std::ops::Range;
 
 use unicode_bidi::{BidiClass, bidi_class};
+use unicode_segmentation::UnicodeSegmentation as _;
 
-#[derive(Clone, Copy)]
-enum CharacterKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CharacterKind {
     Word,
     Whitespace,
     Newline,
@@ -26,12 +27,14 @@ impl From<char> for CharacterKind {
 
 /// Scripts are listed one by one rather than taken from `char::is_alphanumeric`,
 /// which would also join runs of CJK ideographs that have no spaces to break on.
-pub(crate) fn is_word_character(character: char) -> bool {
+fn is_word_character(character: char) -> bool {
     character == '_'
         || character.is_ascii_alphanumeric()
         || matches!(character, '\u{00C0}'..='\u{024F}' | '\u{0400}'..='\u{04FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{0300}'..='\u{036F}')
         || is_hebrew_or_arabic_word_character(character)
         || is_greek_word_character(character)
+        || is_indic_or_southeast_asian_word_character(character)
+        || is_other_spaced_script_word_character(character)
         // Hangul jamo, compatibility jamo and syllables. Korean separates words with spaces.
         || matches!(character, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}')
 }
@@ -59,34 +62,66 @@ fn is_greek_word_character(character: char) -> bool {
         && (character.is_alphanumeric() || bidi_class(character) == BidiClass::NSM)
 }
 
+fn is_indic_or_southeast_asian_word_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0900}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}'
+    ) && character.is_alphanumeric()
+}
+
+fn is_other_spaced_script_word_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0500}'..='\u{058F}'
+            | '\u{0700}'..='\u{074F}'
+            | '\u{0780}'..='\u{086F}'
+            | '\u{10A0}'..='\u{10FF}'
+            | '\u{1200}'..='\u{13FF}'
+            | '\u{1C90}'..='\u{1CBF}'
+    ) && (character.is_alphanumeric() || bidi_class(character) == BidiClass::NSM)
+}
+
 pub(crate) fn word_range_from_chars(
     offset: usize,
     character: char,
     previous: impl Iterator<Item = char>,
     following: impl Iterator<Item = char>,
 ) -> Range<usize> {
-    let kind = CharacterKind::from(character);
-    let connects = |next| {
+    const MAX_FLANK_CHARS: usize = 128;
+
+    let mut before: Vec<char> = previous.take(MAX_FLANK_CHARS + 1).collect();
+    before.reverse();
+    let after: Vec<char> = following.take(MAX_FLANK_CHARS + 1).collect();
+    let text: String = before.iter().chain([&character]).chain(&after).collect();
+    let clicked: usize = before.iter().map(|character| character.len_utf8()).sum();
+    let text_start = offset - clicked;
+
+    let clusters: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+    let clicked_ix = clusters.partition_point(|(start, _)| *start <= clicked) - 1;
+    let kind = |ix: usize| CharacterKind::from(clusters[ix].1.chars().next().unwrap_or_default());
+    let connects = |ix: usize| {
         matches!(
-            (kind, CharacterKind::from(next)),
-            (CharacterKind::Word, CharacterKind::Word)
-                | (CharacterKind::Whitespace, CharacterKind::Whitespace)
-        )
+            kind(clicked_ix),
+            CharacterKind::Word | CharacterKind::Whitespace
+        ) && kind(ix) == kind(clicked_ix)
     };
-    let start = previous
-        .take(128)
-        .take_while(|character| connects(*character))
-        .fold(offset, |offset, character| offset - character.len_utf8());
-    let end = following
-        .take(128)
-        .take_while(|character| connects(*character))
-        .fold(offset + character.len_utf8(), |offset, character| {
-            offset + character.len_utf8()
-        });
-    start..end
+    let first_whole = usize::from(before.len() > MAX_FLANK_CHARS);
+    let last_whole = clusters.len() - usize::from(after.len() > MAX_FLANK_CHARS);
+    let first_ix = (first_whole..clicked_ix)
+        .rev()
+        .take_while(|ix| connects(*ix))
+        .last()
+        .unwrap_or(clicked_ix);
+    let last_ix = (clicked_ix + 1..last_whole)
+        .take_while(|ix| connects(*ix))
+        .last()
+        .unwrap_or(clicked_ix);
+    let (start, _) = clusters[first_ix];
+    let (last_start, last_cluster) = clusters[last_ix];
+    text_start + start..text_start + last_start + last_cluster.len()
 }
 
-pub(crate) fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
+pub fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let mut offset = clip_offset_left(text, offset);
     if offset == text.len() {
         // A click past the last character, as on a Latin word or number that
@@ -172,6 +207,29 @@ pub(crate) mod tests {
             let offset = text.find(clicked).unwrap();
             let actual = word_range_at(&text, offset).map(|range| &text[range]);
             assert_eq!(actual, Some(expected), "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn test_word_range_at_keeps_grapheme_clusters_whole() {
+        let long_thai = "ที่".repeat(100);
+        for (text, clicked, expected) in [
+            ("ที่นี่ GPUI", "ท", "ที่นี่"),
+            ("ที่นี่ GPUI", "\u{0E48}", "ที่นี่"),
+            ("ສະບາຍດີ GPUI", "ບ", "ສະບາຍດີ"),
+            ("नमस्ते। दुनिया", "स", "नमस्ते"),
+            ("ភាសាខ្មែរ GPUI", "ស", "ភាសាខ្មែរ"),
+            ("او می\u{200C}خواهم.", "می", "می\u{200C}خواهم"),
+            ("او می\u{200C}خواهم.", "خواهم", "می\u{200C}خواهم"),
+            ("Բարեւ աշխարհ", "րեւ", "Բարեւ"),
+            ("გამარჯობა მსოფლიო", "არჯ", "გამარჯობა"),
+            ("a 👩\u{200D}💻 b", "💻", "👩\u{200D}💻"),
+            ("かか\u{3099}か", "か\u{3099}", "か\u{3099}"),
+            (long_thai.as_str(), "ท", &long_thai[..43 * "ที่".len()]),
+        ] {
+            let offset = text.find(clicked).unwrap();
+            let actual = word_range_at(text, offset).map(|range| &text[range]);
+            assert_eq!(actual, Some(expected), "{text:?} at {offset}");
         }
     }
 

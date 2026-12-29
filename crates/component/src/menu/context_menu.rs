@@ -31,9 +31,9 @@ pub(crate) fn init(cx: &mut App) {
 /// Where a trigger is, as last painted, for the keyboard to open its menu.
 pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
 
-/// Open the menu of `trigger` from the keyboard, at its bottom start corner
-/// (a pixel up, inside it: the trigger that holds the position draws the
-/// menu). Whether it had been painted, and so could be opened.
+/// Open the menu of `trigger` from the keyboard, at the bottom start corner of
+/// its visible part (a pixel up, inside it: the trigger that holds the position
+/// draws the menu). Whether it had been painted, and so could be opened.
 pub(crate) fn open_from_keyboard(
     trigger: &KeyboardTrigger,
     window: &mut Window,
@@ -42,7 +42,13 @@ pub(crate) fn open_from_keyboard(
     let Some(trigger) = trigger.borrow().clone() else {
         return false;
     };
-    let bounds = trigger.hitbox.bounds;
+    let hitbox = &trigger.hitbox;
+    let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+    let bounds = if visible.is_empty() {
+        hitbox.bounds
+    } else {
+        visible
+    };
     // The menu's anchor corner is logical (`TopLeft` in LTR, `TopRight` in
     // RTL), so open it from the trigger's start corner and the menu grows in
     // the reading direction. The right edge is exclusive: stay a pixel inside.
@@ -533,7 +539,7 @@ thread_local! {
 /// The innermost trigger stops the press so outer triggers never see it, but
 /// its builder may return an empty menu (a `DataTable` or `Tree` without a
 /// menu of its own does). The press then falls through to the enclosing
-/// triggers under the pointer, innermost first.
+/// triggers at `position`, innermost first.
 fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
     // A managed tooltip on the trigger (a Kit `Button`'s, say) only hides on a
     // left press; the menu opening over it must not leave it up.
@@ -544,7 +550,7 @@ fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window
     let mut candidates = vec![trigger.clone()];
     let mut parent = trigger.parent.clone();
     while let Some(trigger) = parent {
-        if trigger.hitbox.is_hovered(window) {
+        if trigger.hitbox.is_hovered_at(position, window) {
             candidates.push(trigger.clone());
         }
         parent = trigger.parent.clone();
@@ -779,12 +785,26 @@ mod tests {
     /// would, so a keyboard user reaches what the menu offers.
     struct KeyboardRoot {
         field: FocusHandle,
+        field_menu: Option<bool>,
         received: Rc<Cell<bool>>,
     }
 
     impl Render for KeyboardRoot {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let received = self.received.clone();
+            let field = div().id("field").size_full().track_focus(&self.field);
+            let field = match self.field_menu {
+                None => field.into_any_element(),
+                Some(has_items) => field
+                    .context_menu(move |menu, _, _| {
+                        if has_items {
+                            menu.menu("Close", Box::new(RemoveTab))
+                        } else {
+                            menu
+                        }
+                    })
+                    .into_any_element(),
+            };
             div()
                 .size_full()
                 .on_action(move |_: &RemoveTab, _, _| received.set(true))
@@ -794,7 +814,7 @@ mod tests {
                         .w(px(100.))
                         .h(px(30.))
                         .context_menu(|menu, _, _| menu.menu("Close", Box::new(RemoveTab)))
-                        .child(div().id("field").size_full().track_focus(&self.field)),
+                        .child(field),
                 )
         }
     }
@@ -802,31 +822,37 @@ mod tests {
     #[gpui::test]
     fn shift_f10_opens_the_menu_of_the_focused_element(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let received = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
-            let received = received.clone();
-            move |window, cx| {
-                let field = cx.focus_handle();
-                field.focus(window, cx);
-                KeyboardRoot { field, received }
-            }
-        });
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
+        for field_menu in [None, Some(true), Some(false)] {
+            let received = Rc::new(Cell::new(false));
+            let (_, cx) = cx.add_window_view({
+                let received = received.clone();
+                move |window, cx| {
+                    let field = cx.focus_handle();
+                    field.focus(window, cx);
+                    KeyboardRoot {
+                        field,
+                        field_menu,
+                        received,
+                    }
+                }
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
 
-        cx.simulate_keystrokes("shift-f10");
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
+            cx.simulate_keystrokes("shift-f10");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_keystrokes("down enter");
+            cx.run_until_parked();
 
-        assert!(
-            received.get(),
-            "Shift+F10 must open the menu, and its item run"
-        );
+            assert!(
+                received.get(),
+                "Shift+F10 must open the menu, and its item run (field menu: {field_menu:?})"
+            );
+        }
     }
 
     const CONTEXT: &str = "context_menu_test";

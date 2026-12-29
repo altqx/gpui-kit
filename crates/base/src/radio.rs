@@ -233,7 +233,7 @@ impl RenderOnce for Radio {
                 this.aria_label(label)
             })
             .when_some(self.position_in_set, |this, position| {
-                this.aria_position_in_set(position)
+                this.aria_position_in_set(position.saturating_sub(1))
             })
             .when_some(self.size_of_set, |this, size| this.aria_size_of_set(size))
             // Keep the current focus in the dispatch tree when activation

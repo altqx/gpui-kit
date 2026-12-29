@@ -8,7 +8,7 @@ impl BaseShowcase {
             .p_3()
             .border_1()
             .border_color(super::example_rgb(0xd4d4d4))
-            .item(|item, state, _, _| {
+            .item(|item, state, window, _| {
                 match state.kind() {
                     CalendarItemKind::Previous | CalendarItemKind::Next => item
                         .size_7()
@@ -47,6 +47,10 @@ impl BaseShowcase {
                             s.bg(super::example_rgb(0x171717))
                                 .text_color(super::example_rgb(0xffffff))
                         })
+                        .when(
+                            state.is_focused() && window.last_input_was_keyboard(),
+                            |s| s.border_1().border_color(super::example_rgb(0x737373)),
+                        )
                         .when(!state.is_disabled() && !state.is_active(), |s| {
                             s.hover(|s| s.bg(super::example_rgb(0xf5f5f5)))
                         }),

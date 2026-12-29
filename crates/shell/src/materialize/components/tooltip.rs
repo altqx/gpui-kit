@@ -44,11 +44,11 @@
 //! script that needs to choose a side is the case for adding it, not a reason
 //! to guess now.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window,
+    AppContext as _, Context, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled as _, Window,
 };
 use gpui_base::{ElementExt as _, Theme, Tooltip, TooltipRequest};
 
@@ -100,20 +100,25 @@ where
         return element;
     };
 
-    // The trigger's own box, written during prepaint and read when the pointer
-    // arrives. A cell rather than a value because the two happen in different
-    // passes: layout resolves the box, and the hover that needs it comes some
-    // frames later.
-    let trigger_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-    let writer = Rc::clone(&trigger_bounds);
+    // The trigger's own id and box, written during prepaint and read when the
+    // pointer arrives. A cell rather than a value because the two happen in
+    // different passes: layout resolves the box, and the hover that needs it
+    // comes some frames later.
+    let trigger = Rc::new(RefCell::new(None));
+    let writer = Rc::clone(&trigger);
 
     element
-        .on_prepaint(move |bounds, _, _| writer.set(bounds))
+        .on_prepaint(move |bounds, window, _| {
+            let id = window.with_global_id("shell-tooltip-trigger".into(), |id, _| id.clone());
+            *writer.borrow_mut() = Some((id, bounds));
+        })
         .on_hover(move |hovered, window, cx| {
-            let Some(overlay) = ShellRoot::tooltip_overlay(window, cx) else {
-                // No overlay layer means the window has no `ShellRoot`, which
-                // is a host wiring mistake rather than a script one — and one
-                // the window announces loudly elsewhere.
+            let Some((id, bounds)) = trigger.borrow().clone() else {
+                return;
+            };
+            let Some(overlay) =
+                ShellRoot::tooltip_overlay_unless_superseded(&id, *hovered, window, cx)
+            else {
                 return;
             };
             if !*hovered {
@@ -126,8 +131,7 @@ where
             // create — and strand — a fresh entity on every frame the tooltip
             // is up.
             let label = cx.new(|_| TooltipLabel { text: text.clone() });
-            let request =
-                TooltipRequest::new(trigger_bounds.get(), move |_, _| label.clone().into());
+            let request = TooltipRequest::new(bounds, move |_, _| label.clone().into());
             overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));
         })
         .on_mouse_down(MouseButton::Left, |_, window, cx| {

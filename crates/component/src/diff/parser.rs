@@ -216,7 +216,10 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
             continue;
         }
         if let Some(path) = line.strip_prefix("--- ") {
-            if current.as_ref().is_some_and(|file| file.headers) {
+            if current
+                .as_ref()
+                .is_some_and(|file| file.headers || file.binary)
+            {
                 files.push(current.take().unwrap().finish());
             }
             let file = current.get_or_insert_with(File::default);
@@ -229,13 +232,9 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
             if old.is_none() && new.is_none() {
                 return Err(DiffParseError::new(ix + 1, "both file sides are missing"));
             }
-            let (old_prefix, new_prefix) = file.git_prefixes.unwrap_or_else(|| {
-                // Without a Git header, strip `a/` and `b/` only when the
-                // present sides agree on that convention.
-                let conventional = old.as_deref().is_none_or(|path| path.starts_with("a/"))
-                    && new.as_deref().is_none_or(|path| path.starts_with("b/"));
-                if conventional { ("a/", "b/") } else { ("", "") }
-            });
+            let (old_prefix, new_prefix) = file
+                .git_prefixes
+                .unwrap_or_else(|| plain_prefixes(old.as_deref(), new.as_deref()));
             file.old_path = old.map(|path| strip_prefix(path, old_prefix));
             file.new_path = new.map(|path| strip_prefix(path, new_prefix));
             file.headers = true;
@@ -255,6 +254,23 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
             ix = parse_hunk(file, &lines, ix, options)?;
             continue;
         }
+        let names_new_file = current.as_ref().is_none_or(|file| {
+            !file.hunks.is_empty() || file.binary && file.git_prefixes.is_none()
+        });
+        if names_new_file && let Some((old_path, new_path)) = binary_paths(line, ix + 1) {
+            if let Some(file) = current.take() {
+                files.push(file.finish());
+            }
+            current = Some(File {
+                old_path,
+                new_path,
+                binary: true,
+                extended_headers: vec![line.to_owned().into()],
+                ..File::default()
+            });
+            ix += 1;
+            continue;
+        }
         // Binary payload is opaque to the UI. Keep its marker, not thousands
         // of encoded records or a fabricated text source.
         if current.as_ref().is_some_and(|file| file.binary) {
@@ -264,7 +280,7 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
         if (line.starts_with('+')
             || line.starts_with('-')
             || line.starts_with(' ')
-            || line.starts_with("\\ No newline"))
+            || is_newline_marker(line))
             && current.as_ref().is_some_and(|file| file.headers)
         {
             return Err(DiffParseError::new(ix + 1, "source line outside a hunk"));
@@ -306,6 +322,10 @@ pub(crate) fn parse(patch: &str, options: DiffParseOptions) -> Result<Vec<DiffFi
         return Err(DiffParseError::new(1, "expected a unified or Git diff"));
     }
     Ok(files)
+}
+
+fn is_newline_marker(line: &str) -> bool {
+    line.starts_with("\\ ")
 }
 
 /// Parses the hunk whose header is `lines[ix]` and returns the next line index.
@@ -356,7 +376,7 @@ fn parse_hunk(
             break;
         }
         let content = lines[ix];
-        if content == "\\ No newline at end of file" {
+        if is_newline_marker(content) {
             match last {
                 Some(b'-') => file.original.remove_final_newline(),
                 Some(b'+') => file.modified.remove_final_newline(),
@@ -469,7 +489,7 @@ fn truncated_file_header(
     let mut header = None;
     for ix in start..lines.len() {
         let line = lines[ix];
-        if line == "\\ No newline at end of file" {
+        if is_newline_marker(line) {
             continue;
         }
         if old_remaining == 0 && new_remaining == 0 {
@@ -535,6 +555,37 @@ fn strip_prefix(path: String, prefix: &str) -> String {
         Some(stripped) if !prefix.is_empty() => stripped.to_owned(),
         _ => path,
     }
+}
+
+fn plain_prefixes(old: Option<&str>, new: Option<&str>) -> (&'static str, &'static str) {
+    let conventional = old.is_none_or(|path| path.starts_with("a/"))
+        && new.is_none_or(|path| path.starts_with("b/"));
+    if conventional { ("a/", "b/") } else { ("", "") }
+}
+
+fn binary_paths(line: &str, number: usize) -> Option<(Option<String>, Option<String>)> {
+    let paths = line
+        .strip_prefix("Binary files ")?
+        .strip_suffix(" differ")?;
+    let splits: Vec<(&str, &str)> = paths
+        .match_indices(" and ")
+        .map(|(ix, separator)| (&paths[..ix], &paths[ix + separator.len()..]))
+        .collect();
+    let (old, new) = splits
+        .iter()
+        .find(|(old, new)| old.rsplit('/').next() == new.rsplit('/').next())
+        .or(splits.first())
+        .copied()?;
+    let old = header_path(old, number).ok()?;
+    let new = header_path(new, number).ok()?;
+    if old.is_none() && new.is_none() {
+        return None;
+    }
+    let (old_prefix, new_prefix) = plain_prefixes(old.as_deref(), new.as_deref());
+    Some((
+        old.map(|path| strip_prefix(path, old_prefix)),
+        new.map(|path| strip_prefix(path, new_prefix)),
+    ))
 }
 
 /// Decodes a `---` or `+++` path, or `None` for `/dev/null`.

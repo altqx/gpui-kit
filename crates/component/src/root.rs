@@ -743,10 +743,12 @@ impl WindowState {
     ) where
         F: Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
     {
+        let pending_handle = self.pending_focus_restore.take();
         let previous_focused_handle = self
             .active_sheet
             .take()
             .and_then(|s| s.previous_focused_handle)
+            .or(pending_handle)
             .or_else(|| window.focused(cx).map(|h| h.downgrade()));
 
         let focus_handle = cx.focus_handle();
@@ -1230,6 +1232,42 @@ mod tests {
             assert_eq!(state.active_dialogs.len(), 1);
             assert!(state.active_dialogs[0].focus_handle().contains(&b, window));
             assert!(b.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn a_sheet_opened_as_a_dialog_closes_restores_the_focus_before_the_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let base = cx.update(|cx| cx.focus_handle());
+        let (_, cx) = cx.add_window_view({
+            let base = base.clone();
+            move |window, cx| {
+                let view = cx.new(|_| FocusHost { base });
+                crate::Root::new(view, window, cx)
+            }
+        });
+        cx.update(|window, cx| base.focus(window, cx));
+        settle(cx);
+        cx.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog.child("body")));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+
+        cx.update(|window, cx| {
+            WindowState::update(window, cx, |state, window, cx| {
+                state.defer_close_dialog(window, cx)
+            });
+            window.open_sheet(cx, |sheet, _, _| sheet.child("body"));
+        });
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        cx.update(|window, cx| {
+            assert!(!base.is_focused(window));
+            window.close_sheet(cx);
+            assert!(base.is_focused(window));
         });
     }
 

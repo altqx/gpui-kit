@@ -206,11 +206,7 @@ impl CompletionProvider for ExampleLspStore {
                 .iter()
                 .filter(|item| item.label.starts_with(&trigger_character))
                 .take(10)
-                .map(|item| {
-                    let mut item = item.clone();
-                    item.insert_text = Some(item.label.replace(&trigger_character, ""));
-                    item
-                })
+                .cloned()
                 .collect::<Vec<_>>();
 
             Ok(CompletionResponse::Array(items))
@@ -877,6 +873,7 @@ impl Example {
             directories: true,
             multiple: false,
             prompt: Some("Select a source file".into()),
+            ..Default::default()
         });
 
         let view = cx.entity();

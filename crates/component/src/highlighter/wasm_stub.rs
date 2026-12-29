@@ -436,11 +436,17 @@ impl StatusColors {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct HighlightThemeStyle {
+    #[serde(rename = "editor.background")]
     pub editor_background: Option<gpui::Hsla>,
+    #[serde(rename = "editor.foreground")]
     pub editor_foreground: Option<gpui::Hsla>,
+    #[serde(rename = "editor.active_line.background")]
     pub editor_active_line: Option<gpui::Hsla>,
+    #[serde(rename = "editor.line_number")]
     pub editor_line_number: Option<gpui::Hsla>,
+    #[serde(rename = "editor.active_line_number")]
     pub editor_active_line_number: Option<gpui::Hsla>,
+    #[serde(rename = "editor.invisible")]
     pub editor_invisible: Option<gpui::Hsla>,
     #[serde(rename = "editor.gutter.background")]
     pub editor_gutter_background: Option<gpui::Hsla>,
@@ -526,6 +532,26 @@ impl LanguageRegistry {
 #[cfg(test)]
 mod registry_compat_tests {
     use super::*;
+
+    #[test]
+    fn the_default_themes_set_the_editor_colors() {
+        for theme in [
+            HighlightTheme::default_light(),
+            HighlightTheme::default_dark(),
+        ] {
+            let style = &theme.style;
+            for color in [
+                style.editor_background,
+                style.editor_foreground,
+                style.editor_active_line,
+                style.editor_line_number,
+                style.editor_active_line_number,
+                style.editor_invisible,
+            ] {
+                assert!(color.is_some(), "{style:?}");
+            }
+        }
+    }
 
     #[test]
     fn registrations_preserve_exact_names_without_alias_fallback() {

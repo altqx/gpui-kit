@@ -8,7 +8,8 @@ use gpui::{
 };
 
 use crate::{
-    DeferredPopover, GlobalState, Popup, ResolvedPosition, Selectable, StyledExt as _,
+    DeferredPopover, ElementExt as _, GlobalState, Popup, ResolvedPosition, Selectable,
+    StyledExt as _,
     actions::{Cancel, Confirm},
 };
 
@@ -435,6 +436,14 @@ impl RenderOnce for Popover {
             .track_focus(&focus_handle)
             .key_context(CONTENT_CONTEXT)
             .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
+            .on_prepaint({
+                let state = state.clone();
+                move |_, window, cx| {
+                    if let Some(context) = &state.read(cx).deferred_context {
+                        context.track(window);
+                    }
+                }
+            })
             .when_some(self.content, |this, content| {
                 this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
             })
@@ -651,6 +660,81 @@ mod tests {
             cx.debug_bounds("outer-popover-content").is_none(),
             "a press outside both closes both"
         );
+    }
+
+    struct SiblingPopoversHarness {
+        second_open: bool,
+    }
+
+    impl Render for SiblingPopoversHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    Popover::new("first-popover")
+                        .trigger_with(|_, _, _| div().size(px(40.)).into_any_element())
+                        .content(|_, _, _| {
+                            div()
+                                .debug_selector(|| "first-popover-content".into())
+                                .size(px(40.))
+                        }),
+                )
+                .child(
+                    Popover::new("second-popover")
+                        .open(self.second_open)
+                        .overlay_closable(false)
+                        .trigger_with(|_, _, _| div().size(px(40.)).into_any_element())
+                        .content(|_, _, _| {
+                            div()
+                                .debug_selector(|| "second-popover-content".into())
+                                .size(px(40.))
+                        }),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn an_unrelated_popover_does_not_keep_an_earlier_one_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|_, _| SiblingPopoversHarness { second_open: false });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(20.), px(10.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |harness, cx| {
+            harness.second_open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("first-popover-content").is_some());
+        assert!(cx.debug_bounds("second-popover-content").is_some());
+
+        cx.simulate_click(point(px(300.), px(300.)), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("first-popover-content").is_none());
+        assert!(cx.debug_bounds("second-popover-content").is_some());
+    }
+
+    #[gpui::test]
+    fn a_popover_in_another_window_does_not_keep_one_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let mut open_in_new_window = || {
+            let window = cx.add_window(|_, _| PopoverHarness {
+                changes: Rc::new(RefCell::new(Vec::new())),
+                default_open: false,
+            });
+            let mut window = gpui::VisualTestContext::from_window(window.into(), cx);
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.simulate_click(point(px(20.), px(10.)), Default::default());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(window.debug_bounds("base-popover-content").is_some());
+            window
+        };
+        let mut first = open_in_new_window();
+        let mut second = open_in_new_window();
+
+        first.simulate_click(point(px(300.), px(300.)), Default::default());
+        first.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(first.debug_bounds("base-popover-content").is_none());
+        assert!(second.debug_bounds("base-popover-content").is_some());
     }
 
     #[gpui::test]

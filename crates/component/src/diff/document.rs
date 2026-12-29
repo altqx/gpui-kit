@@ -418,6 +418,7 @@ struct DocumentInner {
     patch_lines: Vec<PatchLine>,
     patch_ixs: [Vec<usize>; 2],
     conflicts: Vec<DiffConflict>,
+    is_excerpt: bool,
 }
 
 /// One changed file parsed from a unified or Git diff.
@@ -496,6 +497,7 @@ impl DiffFile {
                 patch_lines,
                 patch_ixs,
                 conflicts: Vec::new(),
+                is_excerpt: false,
             }),
             language: None,
         }
@@ -612,6 +614,17 @@ impl DiffFile {
 
     /// Copies patch-provided lines. Unavailable context is omitted, without
     /// inventing source lines.
+    pub(crate) fn into_excerpt(mut self) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("a newly built file is not shared")
+            .is_excerpt = true;
+        self
+    }
+
+    pub(crate) fn is_excerpt(&self) -> bool {
+        self.inner.is_excerpt
+    }
+
     pub(crate) fn text_for_lines(&self, side: DiffSide, start: usize, end: usize) -> String {
         let lines = self.lines(side);
         let start_ix = lines.partition_point(|line| line.line_number < start);

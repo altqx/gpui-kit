@@ -4,9 +4,9 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, RenderOnce,
-    SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement,
+    Render, RenderOnce, SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
@@ -371,11 +371,11 @@ impl TreeState {
         } else {
             TreeEvent::Collapsed(id)
         });
-        self.right_clicked_ix = None;
         self.rebuild_entries();
     }
 
     fn rebuild_entries(&mut self) {
+        self.right_clicked_ix = None;
         let roots = std::mem::take(&mut self.entries)
             .into_iter()
             .filter(TreeEntry::is_root)
@@ -457,8 +457,15 @@ impl TreeState {
 
     fn on_entry_click(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected_ix = Some(ix);
+        self.right_clicked_ix = None;
         self.toggle_expand(ix, cx);
         cx.notify();
+    }
+
+    fn on_mouse_down_out(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.right_clicked_ix.take().is_some() {
+            cx.notify();
+        }
     }
 }
 
@@ -490,11 +497,12 @@ impl Render for TreeState {
                                 this.on_click(cx.listener(move |state, _, _, cx| {
                                     state.on_entry_click(ix, cx);
                                 }))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |state, _, _, cx| {
-                                        state.right_clicked_ix = Some(ix);
-                                        cx.notify();
+                                .capture_any_mouse_down(
+                                    cx.listener(move |state, event: &MouseDownEvent, _, cx| {
+                                        if event.button == MouseButton::Right {
+                                            state.right_clicked_ix = Some(ix);
+                                            cx.notify();
+                                        }
                                     }),
                                 )
                             })
@@ -575,6 +583,7 @@ impl RenderOnce for Tree {
             .on_action(window.listener_for(&self.state, TreeState::on_action_right))
             .on_action(window.listener_for(&self.state, TreeState::on_action_up))
             .on_action(window.listener_for(&self.state, TreeState::on_action_down))
+            .on_mouse_down_out(window.listener_for(&self.state, TreeState::on_mouse_down_out))
             .child(self.state)
             .refine_style(&self.style)
     }
@@ -832,6 +841,7 @@ mod tests {
                             .debug_selector(move || format!("tree-entry-{ix}"))
                             .h(px(20.))
                             .w_full()
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                             .when(draggable, |this| {
                                 this.on_drag(ix, |_, _, _, cx| cx.new(|_| DraggedEntry))
                             })

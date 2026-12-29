@@ -16,7 +16,8 @@ use gpui_base::{
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Sizable, Size, StyledExt as _,
+    ActiveTheme as _, ElementExt as _, Icon, IconName, InteractiveElementExt as _, Sizable, Size,
+    StyledExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     progress::ProgressCircle,
@@ -508,17 +509,13 @@ impl RenderOnce for Attachment {
             .pt(REMOVE_OVERHANG)
             .pe(REMOVE_OVERHANG, cx)
             .child(card)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .inset_e(px(0.), cx)
-                    .when(!is_mobile(), |this| {
-                        this.invisible()
-                            .group_hover(REMOVE_GROUP, |this| this.visible())
-                    })
-                    .child(remove_button(id, on_remove, cx)),
-            )
+            .child(div().absolute().top_0().inset_e(px(0.), cx).child(
+                remove_button(id, on_remove, cx).when(!is_mobile(), |this| {
+                    this.opacity(0.)
+                        .group_hover(REMOVE_GROUP, |style| style.opacity(1.))
+                        .focus_visible(|style| style.opacity(1.))
+                }),
+            ))
             .into_any_element()
     }
 }
@@ -1233,14 +1230,6 @@ impl RenderOnce for AttachmentActions {
 /// How long an edge fade takes to appear or disappear.
 const EDGE_FADE_TRANSITION: Duration = Duration::from_millis(200);
 
-/// The scroll state a group keeps for itself when the caller passes none.
-struct AttachmentGroupScroll {
-    handle: ScrollHandle,
-    /// Whether the frame after the first layout has been requested: the
-    /// scroll extent is unknown until then, so the fades need one more pass.
-    primed: bool,
-}
-
 /// A horizontally scrollable row of attachments.
 #[derive(IntoElement)]
 pub struct AttachmentGroup {
@@ -1298,27 +1287,16 @@ impl Styled for AttachmentGroup {
 impl RenderOnce for AttachmentGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
-        // Element-local state keyed on the id: the fades read the offset across
-        // frames, and the first layout must be followed by one more render
-        // before the scroll extent is known.
-        let scroll =
-            window.use_keyed_state((id.clone(), "scroll"), cx, |_, _| AttachmentGroupScroll {
-                handle: ScrollHandle::new(),
-                primed: false,
-            });
+        let own_handle =
+            window.use_keyed_state((id.clone(), "scroll"), cx, |_, _| ScrollHandle::new());
         let handle = self
             .scroll_handle
-            .unwrap_or_else(|| scroll.read(cx).handle.clone());
+            .unwrap_or_else(|| own_handle.read(cx).clone());
         let view_id = window.current_view();
+        let max = handle.max_offset().x;
+        let offset = handle.offset().x;
 
         let fades = self.edge_fade.map(|color| {
-            if !scroll.read(cx).primed {
-                scroll.update(cx, |scroll, _| scroll.primed = true);
-                window.on_next_frame(move |_, cx| cx.notify(view_id));
-            }
-            let max = handle.max_offset().x;
-            // Scrolling right makes the offset negative.
-            let offset = handle.offset().x;
             let scrollable = max > px(1.);
             let hides_leading = scrollable && offset < px(-1.);
             let hides_trailing = scrollable && offset > px(1.) - max;
@@ -1388,6 +1366,11 @@ impl RenderOnce for AttachmentGroup {
                 this.when(leading > 0., |this| this.child(fade(color, leading, true)))
                     .when(trailing > 0., |this| {
                         this.child(fade(color, trailing, false))
+                    })
+                    .on_prepaint(move |_, window, _| {
+                        if handle.max_offset().x != max || handle.offset().x != offset {
+                            window.on_next_frame(move |_, cx| cx.notify(view_id));
+                        }
                     })
             })
     }
@@ -1463,6 +1446,41 @@ mod tests {
             .on_retry(|_, _, _| {});
         assert!(attachment.on_remove.is_some());
         assert!(attachment.on_retry.is_some());
+    }
+
+    #[gpui::test]
+    fn the_remove_control_is_reachable_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        use std::cell::Cell;
+
+        struct Harness(Rc<Cell<usize>>);
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let removed = self.0.clone();
+                div().tab_group().size(px(200.)).child(
+                    Attachment::new()
+                        .id("upload")
+                        .on_remove(move |_, _, _| removed.set(removed.get() + 1)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let removed = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let removed = removed.clone();
+            move |_, _| Harness(removed)
+        });
+        cx.update(crate::test_redraw);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(crate::test_redraw);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+
+        assert_eq!(removed.get(), 1);
     }
 
     #[test]

@@ -14,9 +14,9 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px, rems,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
     LogicalStyledExt as _,
@@ -59,6 +59,8 @@ const TAB_SELECTOR: &str = "dock-tab";
 /// Debug-bounds selector prefix for a dock's collapse button, suffixed with
 /// its placement.
 const DOCK_TOGGLE_SELECTOR: &str = "dock-toggle";
+
+const HEADER_ITEM_CONTEXT: &str = "DockHeaderItem";
 
 /// The size the styled drag preview occupies, reported to base so a drop
 /// placeholder knows where to fly in from.
@@ -187,14 +189,6 @@ fn panel_menu(
         })
 }
 
-/// The payload for dragging the tab at `ix` out of its group, or `None` when
-/// this group must not be rearranged.
-///
-/// The guard is the skin's. [`TabGroupContext::drag_panel`] answers for any
-/// tab in range whether or not the group may be rearranged, so a tab bar that
-/// forgets to ask [`TabGroupContext::is_draggable`] makes a group that has
-/// nowhere to go — a dock's last group, a locked dock — draggable anyway. The
-/// old dock asked the same question, spelled `state.draggable`.
 /// The panel menu button's focus, kept per group so the header's arrow keys
 /// can reach it.
 fn menu_button_focus(group: &TabGroupContext, window: &mut Window, cx: &mut App) -> FocusHandle {
@@ -239,12 +233,25 @@ fn header_arrow_key(
             window.focus_prev(cx);
             cx.stop_propagation();
         }
-    } else if keystroke.key == next {
+    } else if keystroke.key == next
+        && window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(HEADER_ITEM_CONTEXT))
+    {
         window.focus(menu_focus, cx);
         cx.stop_propagation();
     }
 }
 
+/// The payload for dragging the tab at `ix` out of its group, or `None` when
+/// this group must not be rearranged.
+///
+/// The guard is the skin's. [`TabGroupContext::drag_panel`] answers for any
+/// tab in range whether or not the group may be rearranged, so a tab bar that
+/// forgets to ask [`TabGroupContext::is_draggable`] makes a group that has
+/// nowhere to go — a dock's last group, a locked dock — draggable anyway. The
+/// old dock asked the same question, spelled `state.draggable`.
 fn tab_drag(group: &TabGroupContext, ix: usize, cx: &App) -> Option<DragPanel> {
     group
         .is_draggable()
@@ -453,7 +460,6 @@ impl TabGroupSkin {
                             .xsmall()
                             .ghost()
                             .track_focus(&menu_focus)
-                            .tab_stop(false)
                             .accessibility_label(t!("Dock.More Options"))
                             .aria_expanded(*menu_open.read(cx))
                             .debug_selector(|| MENU_BUTTON_SELECTOR.to_string())
@@ -502,6 +508,9 @@ impl TabGroupSkin {
             })
             .read(cx)
             .clone();
+        let title_name = handle
+            .and_then(|handle| handle.tab_name(cx))
+            .unwrap_or_else(|| panel.panel_name(cx).into());
         let ring = cx.theme().ring;
 
         h_flex()
@@ -530,7 +539,19 @@ impl TabGroupSkin {
             .child(
                 div()
                     .id("tab")
+                    .key_context(HEADER_ITEM_CONTEXT)
+                    .role(Role::Heading)
+                    .aria_label(title_name)
                     .track_focus(&title_focus)
+                    .on_any_mouse_down({
+                        let panel = panel.clone();
+                        move |_, window, cx| {
+                            if !window.default_prevented() {
+                                window.focus(&panel.focus_handle(cx), cx);
+                                window.prevent_default();
+                            }
+                        }
+                    })
                     .focus_visible(|style| style.shadow(vec![tab_focus_ring(ring)]))
                     .flex_1()
                     .min_w_16()
@@ -594,7 +615,11 @@ impl TabGroupSkin {
         let bottom_button = self.dock_toggle_button(DockPlacement::Bottom, group, cx);
         let right_button = self.dock_toggle_button(DockPlacement::Right, group, cx);
         let has_leading = left_button.is_some() || bottom_button.is_some();
-        let is_bottom_dock = bottom_button.is_some();
+        let is_bottom_dock = self.shared.area().upgrade().is_some_and(|area| {
+            area.read(cx)
+                .layout(DockPlacement::Bottom)
+                .is_some_and(|tree| tree.find_node(group.node()).is_some())
+        });
         let collapsed = group.is_collapsed();
         // `ScrollHandle` indexes the strip's children in layout order, not
         // in tab order: a right-to-left bar reverses its tabs and lays the
@@ -665,6 +690,7 @@ impl TabGroupSkin {
 
                         Tab::new()
                             .ix(ix)
+                            .key_context(HEADER_ITEM_CONTEXT)
                             .debug_selector(move || format!("{TAB_SELECTOR}-{ix}"))
                             .tab_bar_prefix(has_leading)
                             .map(|this| match handle.and_then(|handle| handle.tab_name(cx)) {
@@ -1489,6 +1515,57 @@ mod tests {
         assert_eq!(buttons.len(), 1, "{tree:#}");
         assert_eq!(buttons[0]["aria"]["label"], "More options", "{tree:#}");
         assert_eq!(buttons[0]["aria"]["expanded"], false, "{tree:#}");
+    }
+
+    #[gpui::test]
+    fn the_header_title_and_menu_keep_focus_where_keys_work(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        let panel_focus = cx.update(|window, cx| {
+            let probe = MenuProbe::new(None, MenuEntries::Enabled, cx);
+            let layout = DockLayout::tabs().panel_view(panel_handle(probe.clone()), cx);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            probe.focus_handle(cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        cx.simulate_click(gpui::point(px(40.), px(15.)), Modifiers::none());
+        assert!(cx.update(|window, _| panel_focus.is_focused(window)));
+
+        let focus_next = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                crate::test_redraw(window, cx);
+                window.focused(cx).expect("the header has tab stops")
+            })
+        };
+        cx.update(|window, cx| window.blur(cx));
+        let title = focus_next(cx);
+        let menu_button = focus_next(cx);
+        assert_ne!(title, menu_button);
+
+        cx.update(|window, cx| {
+            window.focus(&title, cx);
+            crate::test_redraw(window, cx);
+        });
+        cx.simulate_keystrokes("right");
+        assert!(cx.update(|window, _| menu_button.is_focused(window)));
+
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let menu = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("the open menu takes focus");
+        assert_ne!(menu, menu_button);
+        cx.simulate_keystrokes("right");
+        assert!(cx.update(|window, _| menu.is_focused(window)));
     }
 
     #[gpui::test]
@@ -2415,6 +2492,35 @@ mod tests {
         cx.simulate_click(tab.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*events.borrow(), vec![(DockPlacement::Bottom, true)]);
+    }
+
+    #[gpui::test]
+    fn a_collapsed_bottom_strip_opens_without_toggle_buttons(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let skin = DockSkin::new(cx);
+            skin.set_toggle_button_visible(false, cx);
+            DockArea::new("strip", None, window, cx).with_renderer(skin)
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            let layout = DockLayout::tabs()
+                .panel_view(panel_handle(Probe::new(cx)), cx)
+                .panel_view(panel_handle(Probe::new(cx)), cx);
+            area.update(cx, |area, cx| {
+                area.set_dock(DockPlacement::Bottom, layout, window, cx);
+                area.toggle_dock(DockPlacement::Bottom, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let tab = cx
+            .debug_bounds(format!("{TAB_SELECTOR}-0").leak())
+            .expect("the collapsed strip still draws its tab");
+        cx.simulate_click(tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
     }
 
     /// A dock that refuses to close is not reported as toggled.

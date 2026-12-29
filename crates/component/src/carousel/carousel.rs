@@ -502,7 +502,9 @@ impl RenderOnce for CarouselContent {
                     has_runway,
                     rendered_item_count,
                 );
-                if !geometry.read(cx).same_layout(&next) {
+                if !geometry.read(cx).same_layout(&next)
+                    || geometry_state.read(cx).needs_geometry(next.items.len())
+                {
                     geometry_state.update(cx, |state, _| {
                         state.set_geometry_with_runway(
                             next.viewport,
@@ -586,7 +588,7 @@ impl RenderOnce for CarouselItem {
             .id(self.id)
             .role(Role::Group)
             .aria_label(label)
-            .aria_position_in_set(self.index.saturating_add(1))
+            .aria_position_in_set(self.index)
             .aria_size_of_set(count)
             .min_w_0()
             .min_h_0()
@@ -1190,6 +1192,42 @@ mod tests {
             };
             assert_eq!(track, expected, "{axis:?}");
             assert_eq!(first_item, expected, "{axis:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn geometry_survives_a_change_undone_before_the_next_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for looping in [false, true] {
+            let state = cx.update(|cx| cx.new(|_| CarouselState::new(3).with_looping(looping)));
+            let (_, cx) = cx.add_window_view({
+                let state = state.clone();
+                move |_, _| KeyboardHarness { state }
+            });
+            let settle = |cx: &mut VisualTestContext| {
+                for _ in 0..4 {
+                    cx.update(crate::test_redraw);
+                }
+            };
+            settle(cx);
+            let before = state.read_with(cx, |state, _| state.snap_target_for(2));
+            assert!(before.is_some(), "looping {looping}");
+
+            state.update(cx, |state, cx| {
+                state.set_item_count(0, cx);
+                state.set_item_count(3, cx);
+            });
+            settle(cx);
+            state.update(cx, |state, cx| {
+                state.set_looping(!looping, cx);
+                state.set_looping(looping, cx);
+            });
+            settle(cx);
+
+            state.read_with(cx, |state, _| {
+                assert_eq!(state.snap_target_for(2), before, "looping {looping}");
+                assert!(!state.is_loop_layout_transitioning(), "looping {looping}");
+            });
         }
     }
 

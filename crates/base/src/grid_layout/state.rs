@@ -117,13 +117,13 @@ fn snap(length: Pixels, step: Pixels) -> usize {
 pub(crate) struct GridDrag {
     pub(crate) item: SharedString,
     pub(crate) gesture: GridGesture,
-    /// The pointer where the gesture began, in window coordinates.
+    /// The pointer where the gesture began, relative to the grid.
     origin: Point<Pixels>,
     /// The layout when the gesture began; every step is computed from it.
     start: Vec<GridArea>,
     /// Where the items would settle if the pointer were released now.
     pub(crate) preview: Vec<GridArea>,
-    /// The pointer's travel since `origin`.
+    /// The pointer's travel over the grid since `origin`.
     pub(crate) delta: Point<Pixels>,
     /// The grid's geometry, known once the pointer first moves.
     pub(crate) metrics: Option<GridMetrics>,
@@ -163,9 +163,11 @@ pub struct GridLayoutState {
     /// Whether the last interaction came from the keyboard, which is when the
     /// selected item shows its selected style.
     keyboard_active: bool,
-    /// Where the pointer last pressed an item, so a drag starts from the press
-    /// rather than from wherever GPUI's drag threshold was crossed.
+    /// Where the pointer last pressed an item, relative to the grid, so a drag
+    /// starts from the press rather than from wherever GPUI's drag threshold
+    /// was crossed.
     press_position: Option<Point<Pixels>>,
+    pub(crate) grid_origin: Point<Pixels>,
     pub(crate) drag: Option<GridDrag>,
 }
 
@@ -185,6 +187,7 @@ impl GridLayoutState {
             selected: None,
             keyboard_active: false,
             press_position: None,
+            grid_origin: Point::default(),
             drag: None,
         }
     }
@@ -407,7 +410,7 @@ impl GridLayoutState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.press_position = Some(position);
+        self.press_position = Some(position - self.grid_origin);
         self.keyboard_active = false;
         self.select(Some(id.clone()), cx);
         window.focus(&self.focus_handle, cx);
@@ -424,7 +427,7 @@ impl GridLayoutState {
         let origin = self
             .press_position
             .take()
-            .unwrap_or_else(|| window.mouse_position());
+            .unwrap_or_else(|| window.mouse_position() - self.grid_origin);
         self.select(Some(id.clone()), cx);
         self.drag = Some(GridDrag {
             item: id,
@@ -456,7 +459,7 @@ impl GridLayoutState {
         let Some(start) = drag.start_area().cloned() else {
             return;
         };
-        drag.delta = position - drag.origin;
+        drag.delta = position - bounds.origin - drag.origin;
         drag.metrics = Some(metrics);
 
         let next = match drag.gesture {
@@ -483,14 +486,17 @@ impl GridLayoutState {
         cx.notify();
     }
 
-    /// The pointer was released: commit the preview.
+    /// The pointer was released: commit the preview, unless GPUI has already
+    /// abandoned the drag.
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.press_position = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
         cx.notify();
-        self.commit(Some(drag.preview), cx);
+        if cx.has_active_drag() {
+            self.commit(Some(drag.preview), cx);
+        }
     }
 
     /// Abandon the gesture, restoring the layout it started from.

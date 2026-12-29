@@ -216,15 +216,28 @@ impl Element for DockResizeTracker {
         _: &mut Self::RequestLayoutState,
         _: &mut Self::PrepaintState,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         let placement = self.dock.placement();
+
+        if self.shared.resizing_dock().get() == Some(placement) && !cx.has_active_drag() {
+            let dock = self.dock.clone();
+            let shared = self.shared.clone();
+            window.defer(cx, move |window, cx| {
+                if !cx.has_active_drag() {
+                    finish_resize(&dock, &shared, window, cx);
+                }
+            });
+        }
 
         window.on_mouse_event({
             let dock = self.dock.clone();
             let shared = self.shared.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.bubble() || shared.resizing_dock().get() != Some(placement) {
+                if !phase.bubble()
+                    || !cx.has_active_drag()
+                    || shared.resizing_dock().get() != Some(placement)
+                {
                     return;
                 }
                 // Base opens, closes and sizes the dock from the pointer, so a
@@ -237,21 +250,26 @@ impl Element for DockResizeTracker {
             let dock = self.dock.clone();
             let shared = self.shared.clone();
             move |_: &MouseUpEvent, phase, window, cx| {
-                if !phase.bubble() || shared.resizing_dock().get() != Some(placement) {
-                    return;
+                if phase.bubble() {
+                    finish_resize(&dock, &shared, window, cx);
                 }
-                shared.resizing_dock().set(None);
-                dock.end_resize(window, cx);
-                let was_open = shared.resize_started_open().get();
-                // The size lives on the dock, not in the layout tree, so
-                // nothing else tells a subscriber to persist it.
-                _ = shared.area().update(cx, |area, cx| {
-                    cx.emit(DockEvent::LayoutChanged);
-                    report_user_toggle(area, placement, was_open, cx);
-                });
             }
         });
     }
+}
+
+fn finish_resize(dock: &DockContext, shared: &SkinShared, window: &mut Window, cx: &mut App) {
+    let placement = dock.placement();
+    if shared.resizing_dock().get() != Some(placement) {
+        return;
+    }
+    shared.resizing_dock().set(None);
+    dock.end_resize(window, cx);
+    let was_open = shared.resize_started_open().get();
+    _ = shared.area().update(cx, |area, cx| {
+        cx.emit(DockEvent::LayoutChanged);
+        report_user_toggle(area, placement, was_open, cx);
+    });
 }
 
 #[cfg(test)]
@@ -265,7 +283,7 @@ mod tests {
 
     use std::cell::Cell;
 
-    use gpui_base::dock::DockAreaRenderer;
+    use gpui_base::dock::{DockAreaRenderer, DockEvent};
 
     use gpui_base::PANEL_MIN_SIZE;
 
@@ -457,6 +475,43 @@ mod tests {
         );
         assert_eq!(left, Some(px(240.)), "the left dock follows the pointer");
     }
+
+    #[gpui::test]
+    fn a_drag_that_loses_its_mouse_up_stops_resizing_the_dock(cx: &mut TestAppContext) {
+        let (area, cx) = area_with_side_docks(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let layout_changes = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let layout_changes = layout_changes.clone();
+            cx.subscribe(&area, move |_, event: &DockEvent, _| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    layout_changes.set(layout_changes.get() + 1);
+                }
+            })
+            .detach();
+        });
+
+        cx.simulate_mouse_down(
+            point(px(198.5), px(300.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        for x in [204., 240.] {
+            cx.simulate_mouse_move(point(px(x), px(300.)), MouseButton::Left, Modifiers::none());
+        }
+        for x in [300., 320.] {
+            cx.simulate_mouse_move(point(px(x), px(300.)), None, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+
+        assert_eq!(
+            cx.update(|_, cx| area.read(cx).dock_size(DockPlacement::Left)),
+            Some(px(240.))
+        );
+        assert_eq!(layout_changes.get(), 1);
+    }
+
     #[gpui::test]
     fn dragging_the_bottom_dock_closed_and_open_reports_each_toggle(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));

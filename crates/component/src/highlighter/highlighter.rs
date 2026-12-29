@@ -38,6 +38,7 @@ const DEFERRED_PARSE_BUDGET: Duration = Duration::from_millis(4);
 /// Budget of one injection layer when the caller bounded the parse. A layer
 /// past it is dropped; an unbounded parse gives its layers no budget either.
 pub(crate) const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
+pub(crate) const BACKGROUND_INJECTION_PARSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 thread_local! {
     /// Injection layers this thread has started parsing, so tests can check
@@ -1761,7 +1762,7 @@ impl SyntaxHighlighter {
         Some(ComputedInjections {
             layers,
             deferred: plan.deferred,
-            timeout,
+            timeout: timeout.map(|timeout| timeout.min(INJECTION_PARSE_TIMEOUT)),
             combined_entries: plan.combined_entries,
             combined_truncated: plan.combined_truncated,
             has_guarded_pattern_layer: plan.has_guarded_pattern_layer,
@@ -3163,6 +3164,25 @@ impl SyntaxHighlighter {
         self.parse_deferred_injections_for_range(range).parsed
     }
 
+    pub(crate) fn parse_all_deferred_injections(&self, range: &Range<usize>) {
+        while self
+            .parse_deferred_injections_for_range(range)
+            .has_more_in_range
+        {}
+    }
+
+    pub(crate) fn has_deferred_injections(&self, range: &Range<usize>) -> bool {
+        if self.query.is_none() {
+            return false;
+        }
+        let deferred = lock(&self.deferred_injections);
+        let start_ix = deferred.partition_point(|entry| entry.prefix_max_end <= range.start);
+        deferred[start_ix..]
+            .iter()
+            .take_while(|entry| entry.byte_range.start < range.end)
+            .any(|entry| entry.byte_range.end > range.start)
+    }
+
     fn parse_deferred_injections_for_range(&self, range: &Range<usize>) -> DeferredParseOutcome {
         let mut deferred = lock(&self.deferred_injections);
         if deferred.is_empty() {
@@ -4034,12 +4054,16 @@ mod tests {
     /// types to capture. The C++-specific rules keep winning where the
     /// two queries overlap: a template function's name stays a function,
     /// not the variable the C query's identifier rule would make it.
-    /// Swift, C#, Protocol Buffers and CMake were registered with empty
-    /// highlights, so their comments and strings stayed plain.
     #[test]
     #[cfg(feature = "tree-sitter-languages")]
-    fn test_shipped_queries_highlight_swift_csharp_proto_and_cmake() {
+    fn test_shipped_queries_highlight_comments_and_strings() {
         let samples = [
+            (
+                "graphql",
+                "# a comment\nquery { user(name: \"hi\") { id } }\n",
+                "# a comment",
+                "hi",
+            ),
             #[cfg(not(target_family = "wasm"))]
             (
                 "swift",
@@ -4203,6 +4227,20 @@ console.log(answer);
             has_highlight_covering(&highlights, html, "answer", "variable"),
             "JavaScript identifiers inside script elements should be highlighted"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "tree-sitter-languages")]
+    fn test_erb_code_injects_ruby_highlights() {
+        let erb = "<% users.each do |user| %><p>Hi</p><% end %>\n";
+
+        let rope = Rope::from_str(erb);
+        let mut highlighter = SyntaxHighlighter::new("erb");
+        highlighter.update(None, &rope, None);
+
+        let highlights = highlighter.match_styles(0..erb.len());
+
+        assert!(has_highlight_covering(&highlights, erb, "end", "keyword"));
     }
 
     #[test]

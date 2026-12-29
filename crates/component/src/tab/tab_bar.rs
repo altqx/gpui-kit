@@ -562,7 +562,14 @@ impl RenderOnce for TabBar {
         let hovered_tab = (self.variant == TabVariant::Folder).then(|| {
             window.use_keyed_state(format!("{}-tab-hovered", self.id), cx, |_, _| None::<usize>)
         });
-        let hovered_ix = hovered_tab.as_ref().and_then(|state| *state.read(cx));
+        let hovered_ix = hovered_tab.as_ref().and_then(|state| {
+            let ix = (*state.read(cx))?;
+            let tab = self.children.get(ix);
+            if tab.is_none() {
+                state.update(cx, |hovered, _| *hovered = None);
+            }
+            tab.filter(|tab| !tab.disabled).map(|_| ix)
+        });
         let has_shape = |ix| selected_index == Some(ix) || hovered_ix == Some(ix);
 
         for (ix, child) in self.children.into_iter().enumerate() {
@@ -587,7 +594,6 @@ impl RenderOnce for TabBar {
                 && ix + 1 < num_tabs
                 && !has_shape(ix)
                 && !has_shape(ix + 1);
-            let disabled = tab.disabled;
             let mut tab = tab
                 .when_some(selected_index, |tab, selected_index| {
                     tab.selected(selected_index == ix)
@@ -691,20 +697,18 @@ impl RenderOnce for TabBar {
                         this
                     })
                     .when(push_end, |this| this.ml_auto())
-                    .when(!disabled, |this| {
-                        this.on_hover(move |hovered, _, cx| {
-                            hovered_tab.update(cx, |state, cx| {
-                                let next = match *hovered {
-                                    true => Some(ix),
-                                    false if *state == Some(ix) => None,
-                                    false => *state,
-                                };
-                                if next != *state {
-                                    *state = next;
-                                    cx.notify();
-                                }
-                            });
-                        })
+                    .on_hover(move |hovered, _, cx| {
+                        hovered_tab.update(cx, |state, cx| {
+                            let next = match *hovered {
+                                true => Some(ix),
+                                false if *state == Some(ix) => None,
+                                false => *state,
+                            };
+                            if next != *state {
+                                *state = next;
+                                cx.notify();
+                            }
+                        });
                     })
                     .child(tab)
                     .into_any_element()

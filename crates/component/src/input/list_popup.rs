@@ -213,6 +213,18 @@ impl Menu {
         cx.notify();
     }
 
+    fn note_text_set_without_event(&mut self, input: &Entity<InputState>, cx: &App) {
+        let input = input.read(cx);
+        if let Some(text) = &mut self.text
+            && !input.is_composing()
+        {
+            let value = input.value();
+            if text.as_str() != value.trim() {
+                *text = value.trim().to_string();
+            }
+        }
+    }
+
     /// A row was accepted, by key or click: close, and let the text it writes
     /// start no search. The write may come before this, from the delegate's
     /// `confirm`, or after it, from a `ListEvent::Confirm` subscription.
@@ -296,8 +308,12 @@ impl ListPopup {
             let list = list.clone();
             |window, cx| Menu::new(input, list, window, cx)
         });
+        menu.update(cx, |menu, cx| menu.note_text_set_without_event(input, cx));
         let visible =
             editable && input.focus_handle(cx).is_focused(window) && menu.read(cx).is_showing(cx);
+        if let Some(context) = &menu.read(cx)._deferred {
+            context.track(window);
+        }
         let field = menu.read(cx).field;
         Self {
             menu,
@@ -717,6 +733,37 @@ mod tests {
         f.keys("enter");
         assert_eq!(f.value(), "cpu.nothing");
         assert_eq!(f.entered.get(), 2);
+    }
+
+    #[gpui::test]
+    fn retyping_a_query_after_code_cleared_the_field_searches_again(cx: &mut TestAppContext) {
+        let mut f = mount(cx, Mode::default());
+        f.typed("c");
+        f.keys("enter");
+        f.input.update_in(&mut f.cx, |input, window, cx| {
+            input.set_value("", window, cx)
+        });
+        f.draw();
+        f.typed("c");
+        assert_eq!(*f.started.borrow(), ["c", "c"]);
+    }
+
+    #[gpui::test]
+    fn committing_composed_text_searches_for_it(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let mut f = mount(cx, Mode::default());
+        f.typed("c");
+        f.input.update_in(&mut f.cx, |input, window, cx| {
+            input.replace_and_mark_text_in_range(None, "か", None, window, cx)
+        });
+        f.draw();
+        assert_eq!(*f.started.borrow(), ["c"]);
+        f.input.update_in(&mut f.cx, |input, window, cx| {
+            input.replace_text_in_range(None, "か", window, cx)
+        });
+        f.draw();
+        assert_eq!(*f.started.borrow(), ["c", "cか"]);
     }
 
     #[gpui::test]

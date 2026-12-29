@@ -15,7 +15,10 @@ use super::{
     layout::{self, GridArea},
     state::{DragGridItem, GridDrag, GridGesture, GridLayoutState, GridMetrics},
 };
-use crate::{StyledExt as _, Transition, actions::Cancel, state_style::StateStyle, transition};
+use crate::{
+    ElementExt as _, StyledExt as _, Transition, actions::Cancel, state_style::StateStyle,
+    transition,
+};
 
 /// The side of the square, at an item's trailing-bottom corner, that the
 /// pointer resizes the item by.
@@ -381,6 +384,9 @@ impl ItemFrame {
 
 impl RenderOnce for GridLayout {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.state.read(cx).drag.is_some() && !cx.has_active_drag() {
+            self.state.update(cx, |state, _| state.drag = None);
+        }
         let state = self.state.read(cx);
         let grid = state_id(&self.state);
         let reflow = self.reflow;
@@ -471,6 +477,14 @@ impl RenderOnce for GridLayout {
                 .relative()
                 .w_full()
                 .h(height)
+                .on_prepaint({
+                    let state = self.state.clone();
+                    move |bounds, _, cx| {
+                        if state.read(cx).grid_origin != bounds.origin {
+                            state.update(cx, |state, _| state.grid_origin = bounds.origin);
+                        }
+                    }
+                })
                 // A reflowed grid shows a derived layout; a drag begun from a
                 // handle inside it must not edit the stored one.
                 .when(reflow.is_none(), |surface| {
@@ -593,14 +607,15 @@ fn place<E: Styled>(element: E, frame: ItemFrame, gap: Size<Pixels>) -> E {
 }
 
 /// A keyboard command on the selected item, which passes the key on when it
-/// does not apply — at an edge, or with nothing selected.
+/// does not apply — at an edge, with nothing selected, or while a control
+/// inside an item has the focus.
 fn keyboard<A: gpui::Action>(
     state: &Entity<GridLayoutState>,
     window: &Window,
     command: impl Fn(&mut GridLayoutState, &A, &mut gpui::Context<GridLayoutState>) -> bool + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    window.listener_for(state, move |state, action: &A, _, cx| {
-        if !command(state, action, cx) {
+    window.listener_for(state, move |state, action: &A, window, cx| {
+        if !state.focus_handle().is_focused(window) || !command(state, action, cx) {
             cx.propagate();
         }
     })
@@ -913,6 +928,122 @@ mod tests {
 
         assert_eq!(place_of(&state, cx, "a").col, 0);
         assert!(events.borrow().is_empty());
+    }
+
+    struct CardHarness {
+        state: Entity<GridLayoutState>,
+        control: gpui::FocusHandle,
+        offset: Pixels,
+        shown: bool,
+    }
+
+    impl Render for CardHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(WIDTH).pt(self.offset).when(self.shown, |this| {
+                this.child(
+                    GridLayout::new("grid", &self.state)
+                        .gap(px(10.))
+                        .item(GridItem::new("a").child(div().size_full()))
+                        .item(GridItem::new("b").child(div().track_focus(&self.control))),
+                )
+            })
+        }
+    }
+
+    fn card_harness(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<CardHarness>,
+        Entity<GridLayoutState>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| {
+            cx.new(|cx| {
+                GridLayoutState::new(cx)
+                    .compaction(None)
+                    .default_areas([area("a", 0, 0, 4, 2), area("b", 4, 0, 4, 2)])
+            })
+        });
+        let (view, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, cx| CardHarness {
+                state,
+                control: cx.focus_handle(),
+                offset: px(0.),
+                shown: true,
+            }
+        });
+        draw(cx);
+        (view, state, cx)
+    }
+
+    fn change(
+        view: &Entity<CardHarness>,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut CardHarness),
+    ) {
+        view.update(cx, |view, cx| {
+            change(view);
+            cx.notify();
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn keys_pressed_in_a_control_inside_an_item_leave_the_grid_alone(cx: &mut TestAppContext) {
+        let (view, state, cx) = card_harness(cx);
+        cx.simulate_click(point(px(450.), px(30.)), Modifiers::default());
+        let control = view.read_with(cx, |view, _| view.control.clone());
+        cx.update(|window, cx| control.focus(window, cx));
+        draw(cx);
+        let before = state.read_with(cx, |state, _| state.areas().to_vec());
+
+        cx.simulate_keystrokes("right shift-down shift-tab");
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.areas(), before);
+            assert_eq!(state.selected_item(), Some(&"b".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn an_item_lands_under_the_pointer_after_the_grid_scrolls_mid_drag(cx: &mut TestAppContext) {
+        let (view, state, cx) = card_harness(cx);
+        change(&view, cx, |view| view.offset = px(200.));
+        let moved = |x: f32| point(px(50. + x), px(230.));
+        drag(cx, moved(0.), &[]);
+
+        for (offset, x) in [(100., 10.), (0., 11.), (0., 12.)] {
+            change(&view, cx, |view| view.offset = px(offset));
+            cx.simulate_mouse_move(moved(x), Some(MouseButton::Left), Modifiers::default());
+            draw(cx);
+        }
+        release(cx, moved(12.));
+
+        let a = place_of(&state, cx, "a");
+        assert_eq!((a.col, a.row), (0, 4));
+    }
+
+    #[gpui::test]
+    fn a_drag_released_while_the_grid_is_gone_is_not_committed_later(cx: &mut TestAppContext) {
+        let (view, state, cx) = card_harness(cx);
+        let before = state.read_with(cx, |state, _| state.areas().to_vec());
+        drag(
+            cx,
+            point(px(50.), px(30.)),
+            &[point(px(60.), px(30.)), point(px(450.), px(30.))],
+        );
+        change(&view, cx, |view| view.shown = false);
+        release(cx, point(px(450.), px(30.)));
+        change(&view, cx, |view| view.shown = true);
+
+        cx.simulate_click(point(px(450.), px(30.)), Modifiers::default());
+
+        assert_eq!(
+            state.read_with(cx, |state, _| state.areas().to_vec()),
+            before
+        );
     }
 
     #[gpui::test]

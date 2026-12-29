@@ -17,9 +17,9 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, TooltipContent, ValueExtent,
-    axis_point_count, build_point_x_labels, caller_id, labeled_items, pinned_plot_mask,
-    point_range, point_value_scale, reveal_mask,
+    AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, SeriesValues,
+    TooltipContent, ValueExtent, axis_point_count, build_point_x_labels, caller_id, labeled_items,
+    pinned_plot_mask, point_range, point_value_scale, reveal_mask,
 };
 
 #[derive(IntoPlot)]
@@ -32,10 +32,10 @@ where
     data: Vec<T>,
     x: Option<Rc<dyn Fn(&T) -> X>>,
     y: Vec<Rc<dyn Fn(&T) -> Y>>,
-    strokes: Vec<Hsla>,
+    strokes: SeriesValues<Hsla>,
     curves: Vec<Curve>,
-    fills: Vec<Background>,
-    names: Vec<SharedString>,
+    fills: SeriesValues<Background>,
+    names: SeriesValues<SharedString>,
     tooltip_content: TooltipContent<T>,
     tick_margin: usize,
     x_axis: bool,
@@ -62,9 +62,9 @@ where
         Self {
             data: data.into_iter().collect(),
             curves: vec![],
-            strokes: vec![],
-            fills: vec![],
-            names: vec![],
+            strokes: SeriesValues::default(),
+            fills: SeriesValues::default(),
+            names: SeriesValues::default(),
             tooltip_content: TooltipContent::default(),
             tick_margin: 1,
             x: None,
@@ -140,7 +140,7 @@ where
     ///
     /// Call after the matching [`AreaChart::y`] (e.g. `.y(..).stroke(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.names.push(name.into());
+        self.names.set(self.y.len(), name.into());
         self
     }
 
@@ -203,12 +203,12 @@ where
     }
 
     pub fn stroke(mut self, stroke: impl Into<Hsla>) -> Self {
-        self.strokes.push(stroke.into());
+        self.strokes.set(self.y.len(), stroke.into());
         self
     }
 
     pub fn fill(mut self, fill: impl Into<Background>) -> Self {
-        self.fills.push(fill.into());
+        self.fills.set(self.y.len(), fill.into());
         self
     }
 
@@ -471,8 +471,13 @@ where
             let y = y.clone();
             let y_fn = y_fn.clone();
 
-            let fill = *self.fills.get(i).unwrap_or(&default_fill);
-            let stroke = *self.strokes.get(i).unwrap_or(&default_stroke);
+            let fill = self.fills.get(i).copied().flatten().unwrap_or(default_fill);
+            let stroke = self
+                .strokes
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(default_stroke);
             let curve = *self
                 .curves
                 .get(i)
@@ -580,7 +585,13 @@ where
 
         let default_color = cx.theme().chart_2;
         let dot_stroke = cx.theme().background;
-        let color = |i: usize| *self.strokes.get(i).unwrap_or(&default_color);
+        let color = |i: usize| {
+            self.strokes
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(default_color)
+        };
 
         // Follow the cursor; the crosshair and dots glide to the data point.
         let tooltip = Tooltip::new(cursor, bounds.size)
@@ -608,7 +619,7 @@ where
                     .iter()
                     .enumerate()
                     .map(|(i, y_fn)| {
-                        let name = self.names.get(i).cloned().unwrap_or_default();
+                        let name = self.names.get(i).cloned().flatten().unwrap_or_default();
                         Some((color(i), name, y_fn(d).to_f64()?))
                     })
                     .collect::<Option<Vec<_>>>()

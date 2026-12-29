@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use gpui::{Action, App, AssetSource, ImageFormat, Pixels, Point, Window};
+use gpui::{Action, App, AssetSource, Hsla, ImageFormat, Pixels, Point, Rgba, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{GlobalFree, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
@@ -24,7 +24,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MENUITEMINFOW, MF_CHECKED, MF_GRAYED,
     MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, SetForegroundWindow, SetMenuItemInfoW,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR};
 
@@ -105,7 +105,19 @@ fn run_menu(
 
         // Bitmaps attached to menu items must outlive the menu; freed below.
         let mut bitmaps: Vec<HBITMAP> = Vec::new();
-        let menu = build_menu(items, asset_source, &mut actions, &mut bitmaps, image_px)?;
+        let icon_color = if dark_mode {
+            gpui::white()
+        } else {
+            gpui::black()
+        };
+        let menu = build_menu(
+            items,
+            asset_source,
+            &mut actions,
+            &mut bitmaps,
+            image_px,
+            icon_color,
+        )?;
 
         let mut point = POINT {
             x: client_x,
@@ -116,7 +128,7 @@ fn run_menu(
         let _ = SetForegroundWindow(hwnd);
         apply_menu_theme(hwnd, dark_mode);
 
-        let flags = TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY;
+        let flags = TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD;
         let selected = TrackPopupMenuEx(menu, flags.0, point.x, point.y, hwnd, None);
         // Destroying the top menu also destroys its attached submenus.
         let _ = DestroyMenu(menu);
@@ -200,6 +212,7 @@ unsafe fn build_menu<'a>(
     actions: &mut Vec<&'a Box<dyn Action>>,
     bitmaps: &mut Vec<HBITMAP>,
     image_px: u32,
+    icon_color: Hsla,
 ) -> Option<HMENU> {
     let menu = unsafe { CreatePopupMenu() }.ok()?;
 
@@ -226,7 +239,7 @@ unsafe fn build_menu<'a>(
                 if *checked {
                     flags |= MF_CHECKED;
                 }
-                let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let wide = menu_text(label);
                 // Actionable, enabled items get an id; others use 0.
                 let id = match action {
                     Some(action) if !*disabled => {
@@ -237,7 +250,8 @@ unsafe fn build_menu<'a>(
                 };
                 let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) };
                 if let Some(icon) = icon {
-                    if let Some(bitmap) = unsafe { load_hbitmap(icon, asset_source, image_px) } {
+                    let bitmap = unsafe { load_hbitmap(icon, asset_source, image_px, icon_color) };
+                    if let Some(bitmap) = bitmap {
                         let info = MENUITEMINFOW {
                             cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
                             fMask: MIIM_BITMAP,
@@ -255,16 +269,17 @@ unsafe fn build_menu<'a>(
                 disabled,
                 items,
             } => {
-                let Some(submenu) =
-                    (unsafe { build_menu(items, asset_source, actions, bitmaps, image_px) })
-                else {
+                let submenu = unsafe {
+                    build_menu(items, asset_source, actions, bitmaps, image_px, icon_color)
+                };
+                let Some(submenu) = submenu else {
                     continue;
                 };
                 let mut flags = MF_POPUP;
                 if *disabled {
                     flags |= MF_GRAYED;
                 }
-                let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let wide = menu_text(label);
                 // For MF_POPUP, the id parameter is the submenu handle.
                 let _ =
                     unsafe { AppendMenuW(menu, flags, submenu.0 as usize, PCWSTR(wide.as_ptr())) };
@@ -274,6 +289,14 @@ unsafe fn build_menu<'a>(
     }
 
     Some(menu)
+}
+
+fn menu_text(label: &str) -> Vec<u16> {
+    label
+        .replace('&', "&&")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// RAII guard for a GDI+ session (`GdiplusStartup` / `GdiplusShutdown`).
@@ -326,6 +349,7 @@ unsafe fn load_hbitmap(
     icon: &crate::Icon,
     asset_source: &dyn AssetSource,
     image_px: u32,
+    icon_color: Hsla,
 ) -> Option<HBITMAP> {
     let image = resolve_icon_image(icon, asset_source)?;
     if image.bytes.is_empty() {
@@ -333,7 +357,8 @@ unsafe fn load_hbitmap(
     }
 
     if image.format == ImageFormat::Svg {
-        return unsafe { rasterize_svg(&image.bytes, image_px) };
+        let color = icon.color().unwrap_or(icon_color);
+        return unsafe { rasterize_svg(&image.bytes, image_px, color) };
     }
 
     let stream = unsafe { stream_from_bytes(&image.bytes) }?;
@@ -416,7 +441,7 @@ fn hwnd_ptr(window: &Window) -> Option<isize> {
 ///
 /// # Safety
 /// Creates a GDI DIB section; the returned handle is owned by the caller.
-unsafe fn rasterize_svg(data: &[u8], image_px: u32) -> Option<HBITMAP> {
+unsafe fn rasterize_svg(data: &[u8], image_px: u32, color: Hsla) -> Option<HBITMAP> {
     use resvg::{tiny_skia, usvg};
 
     let tree = usvg::Tree::from_data(data, &usvg::Options::default()).ok()?;
@@ -433,18 +458,21 @@ unsafe fn rasterize_svg(data: &[u8], image_px: u32) -> Option<HBITMAP> {
 
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    // tiny-skia produces premultiplied RGBA; a 32 bit DIB is laid out RGBA, so
-    // swap the red and blue channels in place. The alpha is already
-    // premultiplied, which is what the menu's alpha blending expects.
+    // The menu's alpha blending expects premultiplied BGRA.
+    let color = Rgba::from(color);
     let mut pixels = pixmap.take();
     for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2)
+        let alpha = f32::from(px[3]) * color.a;
+        px[0] = (color.b * alpha).round() as u8;
+        px[1] = (color.g * alpha).round() as u8;
+        px[2] = (color.r * alpha).round() as u8;
+        px[3] = alpha.round() as u8;
     }
 
     unsafe { create_dib(&pixels, size, size) }
 }
 
-/// Wrap premultiplied-RGBA `pixels` (top-down, `width` x `height`) in a 32-bit
+/// Wrap premultiplied-BGRA `pixels` (top-down, `width` x `height`) in a 32-bit
 /// DIB section `HBITMAP`. Returns `None` if creation fails; the returned bitmap
 /// must be freed with `DeleteObject`.
 ///

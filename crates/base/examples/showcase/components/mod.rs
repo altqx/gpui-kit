@@ -72,3 +72,12 @@ fn chevron(up: bool) -> impl IntoElement {
     .size(px(12.))
     .flex_none()
 }
+
+fn svg_icon(svg: &str, stroke: u32) -> gpui::Img {
+    let stroke = u32::from(example_rgb(stroke)) >> 8;
+    let svg = svg.replace("currentColor", &format!("#{stroke:06x}"));
+    gpui::img(Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Svg,
+        svg.into_bytes(),
+    )))
+}

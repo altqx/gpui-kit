@@ -1850,6 +1850,7 @@ fn line_highlights(
     changed: bool,
     selected: bool,
     status: Hsla,
+    positions: &[DiffLinePosition],
     code: &CodePresentation,
     cx: &App,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
@@ -1884,7 +1885,10 @@ fn line_highlights(
     // Supplied last so a span's fill and text color win over syntax, inline
     // emphasis and the selected-line fill; a live text selection is layered
     // later still, in CodeText.
-    if let Some(spans) = code.span_highlights.at(&code.position(file, side, ix)) {
+    for spans in positions
+        .iter()
+        .filter_map(|position| code.span_highlights.at(position))
+    {
         for span in spans {
             let range = line.display_range(span.span());
             if range.is_empty() {
@@ -2001,7 +2005,14 @@ fn code_line(
                 .iter()
                 .flatten()
                 .any(|(side, ix)| ix.is_some_and(|ix| code.is_selected(file, *side, ix))));
-    let highlights = line_highlights(file, side, ix, changed, selected, status, &code, cx);
+    let positions: Vec<_> = gutters
+        .iter()
+        .flatten()
+        .filter_map(|(side, ix)| ix.map(|ix| code.position(file, *side, ix)))
+        .collect();
+    let highlights = line_highlights(
+        file, side, ix, changed, selected, status, &positions, &code, cx,
+    );
     // An unchanged Unified row shows one source line for both sides; follow
     // the side a text selection started on so its offsets stay consistent.
     let (text_side, text_ix) = if code.mode == DiffMode::Unified
@@ -2086,12 +2097,6 @@ fn code_line(
         &code,
         cx,
     );
-    // Unified rows of unchanged lines carry both sides; either may be targeted.
-    let positions: Vec<_> = gutters
-        .iter()
-        .flatten()
-        .filter_map(|(side, ix)| ix.map(|ix| code.position(file, *side, ix)))
-        .collect();
     let decoration = positions
         .iter()
         .find_map(|position| code.decorations.at(position))
@@ -2258,8 +2263,9 @@ fn line_extras(
     let line = &document.lines(side)[ix];
     let ending = &document.source(side)[line.content_end()..line.source().end];
     let ending_only = changed && has_line_ending_change(document, side, ix, other_ix);
-    if ending.is_empty() || ending_only {
-        let label = if ending.is_empty() {
+    let missing_newline = ending.is_empty() && !document.is_excerpt();
+    if missing_newline || ending_only {
+        let label = if missing_newline {
             t!("Diff.NoNewline").to_string()
         } else {
             format!("\\ {}", if ending == "\r\n" { "CRLF" } else { "LF" })

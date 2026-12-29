@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -292,12 +293,35 @@ impl DiffState {
                     let entity = Some(state.read(cx).selection.entity_id());
                     let snapshot =
                         snapshot.filter(|snapshot| snapshot.anchor().entity_id() == entity);
-                    let side = snapshot
-                        .and_then(|snapshot| snapshot.anchor().content_key())
-                        .map(|key| decode_key(key.value()).1);
+                    let geometry = geometry.borrow();
+                    let anchor = snapshot.and_then(|snapshot| {
+                        let anchor = snapshot.anchor();
+                        match anchor.content_key() {
+                            Some(key) => {
+                                let (file, side, _) = decode_key(key.value());
+                                Some((file, side))
+                            }
+                            None => geometry.source_at(anchor.content_point()),
+                        }
+                    });
                     geometry
-                        .borrow()
-                        .key_at(point, side)
+                        .key_at(point, anchor)
+                        .or_else(|| {
+                            let (file, side) = anchor?;
+                            let (pointed_file, _) = geometry.source_at(point)?;
+                            let offset = match pointed_file.cmp(&file) {
+                                Ordering::Less => 0,
+                                Ordering::Equal => return None,
+                                Ordering::Greater => state
+                                    .read(cx)
+                                    .files
+                                    .get(file)?
+                                    .lines(side)
+                                    .last()?
+                                    .content_end(),
+                            };
+                            Some(encode_key(file, side, offset))
+                        })
                         .map(TextSelectionContentKey::new)
                         .or_else(|| {
                             snapshot
@@ -1318,8 +1342,11 @@ impl DiffState {
         if self.layout.as_ref() == Some(&key) {
             return false;
         }
-        if self.layout.is_some() {
+        if let Some(previous) = &self.layout {
             self.list.remeasure();
+            if self.row_height != Some(row_height) || previous.soft_wrap != key.soft_wrap {
+                self.forget_row_heights_around_top();
+            }
         }
         self.layout = Some(key);
         self.row_height = Some(row_height);
@@ -1656,6 +1683,14 @@ impl DiffState {
         self.hinted_width = Some(width);
         self.apply_row_height_hint();
         true
+    }
+
+    fn forget_row_heights_around_top(&self) {
+        let count = self.list.item_count();
+        let top = self.list.logical_scroll_top().item_ix.min(count);
+        let below = (top + 1).min(count);
+        self.list.splice(below..count, count - below);
+        self.list.splice(0..top, top);
     }
 
     /// Gives unmeasured rows a code-row height so the scrollbar is sized for
