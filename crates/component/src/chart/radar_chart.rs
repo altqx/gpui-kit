@@ -23,7 +23,9 @@ use crate::{
     },
 };
 
-use super::{ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, TooltipContent, caller_id, set_series};
+use super::{
+    ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, SeriesValues, TooltipContent, caller_id,
+};
 
 const HALF_PI: f32 = PI / 2.;
 
@@ -81,9 +83,9 @@ where
 {
     data: Vec<T>,
     values: Vec<Rc<dyn Fn(&T) -> Y>>,
-    strokes: Vec<Option<Hsla>>,
-    fills: Vec<Option<Background>>,
-    names: Vec<Option<SharedString>>,
+    strokes: SeriesValues<Hsla>,
+    fills: SeriesValues<Background>,
+    names: SeriesValues<SharedString>,
     tooltip_content: TooltipContent<T>,
     label: Option<Rc<dyn Fn(&T) -> RadarLabel + 'static>>,
     /// The text of each dimension's label, resolved once per frame in `prepaint`;
@@ -115,9 +117,9 @@ where
         Self {
             data: data.into_iter().collect(),
             values: vec![],
-            strokes: vec![],
-            fills: vec![],
-            names: vec![],
+            strokes: SeriesValues::default(),
+            fills: SeriesValues::default(),
+            names: SeriesValues::default(),
             tooltip_content: TooltipContent::default(),
             label: None,
             label_texts: vec![],
@@ -195,7 +197,7 @@ where
     /// Call after the matching [`RadarChart::value`]
     /// (e.g. `.value(..).stroke(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        set_series(&mut self.names, self.values.len(), name.into());
+        self.names.set(self.values.len(), name.into());
         self
     }
 
@@ -260,7 +262,7 @@ where
     ///
     /// Defaults to the theme chart colors, cycled per series.
     pub fn stroke(mut self, stroke: impl Into<Hsla>) -> Self {
-        set_series(&mut self.strokes, self.values.len(), stroke.into());
+        self.strokes.set(self.values.len(), stroke.into());
         self
     }
 
@@ -268,7 +270,7 @@ where
     ///
     /// Defaults to the series stroke color with 0.3 opacity.
     pub fn fill(mut self, fill: impl Into<Background>) -> Self {
-        set_series(&mut self.fills, self.values.len(), fill.into());
+        self.fills.set(self.values.len(), fill.into());
         self
     }
 
@@ -788,9 +790,9 @@ mod tests {
             .fill(gpui::blue())
             .name("B");
 
-        assert_eq!(chart.strokes, [None, Some(gpui::red())]);
-        assert_eq!(chart.fills, [None, Some(Background::from(gpui::blue()))]);
-        assert_eq!(chart.names, [None, Some(SharedString::from("B"))]);
+        assert_eq!(*chart.strokes, [None, Some(gpui::red())]);
+        assert_eq!(*chart.fills, [None, Some(Background::from(gpui::blue()))]);
+        assert_eq!(*chart.names, [None, Some(SharedString::from("B"))]);
     }
 
     /// Every string form the `label` closure may return lands on the text path,

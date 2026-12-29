@@ -17,9 +17,9 @@ use crate::{
 };
 
 use super::{
-    AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, TooltipContent, ValueExtent,
-    axis_point_count, build_point_x_labels, caller_id, labeled_items, pinned_plot_mask,
-    point_range, point_value_scale, reveal_mask, set_series,
+    AXIS_GAP, ChartAppear, HOVER_DOT_SIZE, HOVER_HALO_SIZE, PointAxes, SeriesValues,
+    TooltipContent, ValueExtent, axis_point_count, build_point_x_labels, caller_id, labeled_items,
+    pinned_plot_mask, point_range, point_value_scale, reveal_mask,
 };
 
 #[derive(IntoPlot)]
@@ -32,10 +32,10 @@ where
     data: Vec<T>,
     x: Option<Rc<dyn Fn(&T) -> X>>,
     y: Vec<Rc<dyn Fn(&T) -> Y>>,
-    strokes: Vec<Option<Hsla>>,
+    strokes: SeriesValues<Hsla>,
     curves: Vec<Curve>,
-    fills: Vec<Option<Background>>,
-    names: Vec<Option<SharedString>>,
+    fills: SeriesValues<Background>,
+    names: SeriesValues<SharedString>,
     tooltip_content: TooltipContent<T>,
     tick_margin: usize,
     x_axis: bool,
@@ -62,9 +62,9 @@ where
         Self {
             data: data.into_iter().collect(),
             curves: vec![],
-            strokes: vec![],
-            fills: vec![],
-            names: vec![],
+            strokes: SeriesValues::default(),
+            fills: SeriesValues::default(),
+            names: SeriesValues::default(),
             tooltip_content: TooltipContent::default(),
             tick_margin: 1,
             x: None,
@@ -140,7 +140,7 @@ where
     ///
     /// Call after the matching [`AreaChart::y`] (e.g. `.y(..).stroke(..).name("Desktop")`).
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        set_series(&mut self.names, self.y.len(), name.into());
+        self.names.set(self.y.len(), name.into());
         self
     }
 
@@ -203,12 +203,12 @@ where
     }
 
     pub fn stroke(mut self, stroke: impl Into<Hsla>) -> Self {
-        set_series(&mut self.strokes, self.y.len(), stroke.into());
+        self.strokes.set(self.y.len(), stroke.into());
         self
     }
 
     pub fn fill(mut self, fill: impl Into<Background>) -> Self {
-        set_series(&mut self.fills, self.y.len(), fill.into());
+        self.fills.set(self.y.len(), fill.into());
         self
     }
 

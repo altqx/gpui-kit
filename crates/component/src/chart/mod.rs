@@ -673,19 +673,51 @@ where
         })
 }
 
-pub(crate) fn set_series<P>(props: &mut Vec<Option<P>>, series_count: usize, value: P) {
-    let Some(last) = series_count.checked_sub(1) else {
-        return props.push(Some(value));
-    };
-    if props.len() <= last {
-        props.resize_with(last + 1, || None);
+pub(crate) struct SeriesValues<P> {
+    values: Vec<Option<P>>,
+    series_count: usize,
+    set_since_last_series: usize,
+}
+
+impl<P> Default for SeriesValues<P> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            series_count: 0,
+            set_since_last_series: 0,
+        }
     }
-    if props[last].is_some()
-        && let Some(unset) = props[..last].iter().rposition(Option::is_none)
-    {
-        props[unset..=last].rotate_left(1);
+}
+
+impl<P> std::ops::Deref for SeriesValues<P> {
+    type Target = [Option<P>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.values
     }
-    props[last] = Some(value);
+}
+
+impl<P> SeriesValues<P> {
+    pub(crate) fn set(&mut self, series_count: usize, value: P) {
+        let Some(last) = series_count.checked_sub(1) else {
+            return self.values.push(Some(value));
+        };
+        if self.values.len() <= last {
+            self.values.resize_with(last + 1, || None);
+        }
+        if self.series_count != series_count {
+            self.series_count = series_count;
+            self.set_since_last_series = 0;
+        }
+        let first_set = series_count - self.set_since_last_series;
+        if self.set_since_last_series == 0 {
+            self.set_since_last_series = 1;
+        } else if first_set > 0 && self.values[first_set - 1].is_none() {
+            self.values[first_set - 1..=last].rotate_left(1);
+            self.set_since_last_series += 1;
+        }
+        self.values[last] = Some(value);
+    }
 }
 
 #[cfg(test)]
@@ -694,7 +726,7 @@ mod tests {
 
     use gpui::{Hsla, SharedString, TestAppContext, blue, div, green, point, px, red, size};
 
-    use super::{TooltipContent, set_series};
+    use super::{SeriesValues, TooltipContent};
     use crate::{
         chart::PieChart,
         plot::{Plot, tooltip::Tooltip},
@@ -702,18 +734,22 @@ mod tests {
 
     #[test]
     fn a_series_property_follows_its_series_or_the_order_of_the_list() {
-        let mut after_each = vec![];
-        set_series(&mut after_each, 2, "b");
-        set_series(&mut after_each, 3, "c");
-        assert_eq!(after_each, [None, Some("b"), Some("c")]);
+        let set = |calls: &[(usize, &'static str)]| {
+            let mut values = SeriesValues::default();
+            for (series_count, value) in calls {
+                values.set(*series_count, *value);
+            }
+            values.to_vec()
+        };
 
-        let mut listed = vec![];
-        for color in ["a", "b", "c"] {
-            set_series(&mut listed, 3, color);
-        }
-        assert_eq!(listed, [Some("a"), Some("b"), Some("c")]);
-        set_series(&mut listed, 3, "d");
-        assert_eq!(listed, [Some("a"), Some("b"), Some("d")]);
+        assert_eq!(set(&[(2, "b"), (3, "c")]), [None, Some("b"), Some("c")]);
+        let listed = [(3, "a"), (3, "b"), (3, "c"), (3, "d")];
+        assert_eq!(set(&listed[..3]), [Some("a"), Some("b"), Some("c")]);
+        assert_eq!(set(&listed), [Some("a"), Some("b"), Some("d")]);
+        assert_eq!(
+            set(&[(2, "red"), (3, "green"), (3, "blue")]),
+            [None, Some("red"), Some("blue")]
+        );
     }
 
     fn chart() -> PieChart<f32> {
